@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+seen_observations.json
+seen_observations.json.tmp
+.DS_Store

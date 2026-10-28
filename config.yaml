@@ -1,0 +1,48 @@
+# Invasive Species Early Warning — configuration
+# A ranger / conservation group only needs to edit this file.
+
+# How often to poll the iNaturalist API, in seconds.
+# iNaturalist asks for <= 60 requests/minute, and recommends ~1 req/sec.
+# 300s (5 min) is friendly and plenty fast for an early-warning system.
+poll_interval_seconds: 300
+
+# Geographic bounding box to monitor.
+# Default: Pennsylvania, USA (covers the Spotted Lanternfly hot zone).
+#   nelat/nelng = north-east corner, swlat/swlng = south-west corner.
+bounding_box:
+  swlat: 39.7198   # south latitude
+  swlng: -80.5190  # west longitude
+  nelat: 42.5147   # north latitude
+  nelng: -74.6895  # east longitude
+
+# Human-readable name for the area (shown in alerts / on the page).
+area_name: "Pennsylvania, USA"
+
+# Target invasive taxa to watch for, by iNaturalist taxon_id.
+# Find IDs at https://www.inaturalist.org (the number in a taxon's URL).
+taxa:
+  - id: 324726
+    name: "Spotted Lanternfly (Lycorma delicatula)"
+  - id: 53547
+    name: "Emerald Ash Borer (Agrilus planipennis)"
+  - id: 57247
+    name: "Spotted Lanternfly host - Tree of Heaven (Ailanthus altissima)"
+
+# How many of the most-recent observations to pull per poll.
+# Newest-first ordering means new sightings appear at the top; we only
+# alert on IDs we have not seen before.
+per_page: 50
+
+# ---------------------------------------------------------------------------
+# Optional email notifications (disabled for the MVP; wired up later).
+# When enabled, new-threat alerts are also emailed to `recipients`.
+# ---------------------------------------------------------------------------
+email:
+  enabled: false
+  smtp_host: "smtp.gmail.com"
+  smtp_port: 587
+  use_tls: true
+  username: ""          # SMTP login / from-address
+  password: ""          # app password or SMTP password (do NOT commit real secrets)
+  from_address: ""
+  recipients: []        # e.g. ["ranger@example.org", "council@example.org"]
