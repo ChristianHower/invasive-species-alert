@@ -243,9 +243,26 @@ PAGE = """<!doctype html>
     }
 
     // Fill the live feed from a /api/results response (search mode).
-    function renderFeedFromPings(pings, total) {
+    // Alerts (clusters) are rendered first, then individual sightings — both
+    // already scoped to the selected radius + time frame by the server.
+    function renderFeedFromPings(pings, clusters, total) {
       log.textContent = '';
-      // Newest first: pings come back newest-first from the API.
+
+      // ALERT rows: spatial clusters for the chosen radius + since-date.
+      for (const cl of (clusters || [])) {
+        const loc = cl.place_guess ||
+          (cl.center_lat.toFixed(4) + ', ' + cl.center_lng.toFixed(4));
+        const text = cl.count + 'x ' + cl.observed_species +
+               ' within ' + cl.radius_km.toFixed(1) + ' km near ' + loc +
+               ' (' + (cl.first_observed || '?') + ' → ' +
+               (cl.last_observed || '?') + ')';
+        const div = document.createElement('div');
+        div.className = 'row cluster';
+        div.textContent = '[ALERT] ' + text;
+        log.appendChild(div);
+      }
+
+      // Sighting rows: individual pings, newest-first from the API.
       for (const t of pings) {
         const loc = t.place_guess ||
           ((t.latitude != null && t.longitude != null)
@@ -258,10 +275,10 @@ PAGE = """<!doctype html>
         div.textContent = '[sighting] ' + text;
         log.appendChild(div);
       }
-      updateFilterNote(pings.length, total, 'search');
+      updateFilterNote(pings.length, total, 'search', (clusters || []).length);
     }
 
-    function updateFilterNote(shown, total, mode) {
+    function updateFilterNote(shown, total, mode, alertCount) {
       const parts = [];
       if (filters.center) {
         parts.push('within ' + filters.radiusMiles + ' mi of ' +
@@ -269,10 +286,13 @@ PAGE = """<!doctype html>
       } else {
         parts.push('no location filter');
       }
-      if (filters.fromDate) parts.push('since ' + filters.fromDate);
+      // Always list the time frame the feed covers.
+      parts.push(filters.fromDate ? 'since ' + filters.fromDate
+                                  : 'default time window');
       const verb = (mode === 'search')
-        ? 'Live observations for your settings — ' + shown + ' ping' +
-          (shown === 1 ? '' : 's')
+        ? (alertCount || 0) + ' alert' + ((alertCount === 1) ? '' : 's') +
+          ' + ' + shown + ' ping' + (shown === 1 ? '' : 's') +
+          ' for your settings'
         : 'Showing ' + shown + ' of ' + total + ' live events';
       filterNote.textContent = verb + ' — ' + parts.join(', ') + '.';
     }
@@ -465,9 +485,11 @@ PAGE = """<!doctype html>
         return;
       }
 
-      // Feed: in search mode, mirror the server's pings for the chosen area.
+      // Feed: in search mode, mirror the server's alerts + pings for the
+      // chosen area (both scoped to the selected radius and time frame).
       if (feedMode === 'search') {
-        renderFeedFromPings(data.pings || [], (data.counts || {}).pings || 0);
+        renderFeedFromPings(
+          data.pings || [], data.clusters || [], (data.counts || {}).pings || 0);
         renderStatus();   // reflect the selected location in the status line
       }
 
@@ -526,11 +548,13 @@ PAGE = """<!doctype html>
       if (feedMode === 'search' && filters.center) {
         // The feed is scoped to the user's settings, not the poller's area.
         const parts = [
-          'Showing ' + filters.center.label +
-            ' | within ' + filters.radiusMiles + ' mi',
+          'Showing ' + filters.center.label,
+          'within ' + filters.radiusMiles + ' mi',
+          filters.fromDate ? 'since ' + filters.fromDate
+                           : 'default time window',
+          'rule: >=' + s.min_occurrences + ' to form an alert',
+          'live iNaturalist data (not the background monitor)',
         ];
-        if (filters.fromDate) parts.push('since ' + filters.fromDate);
-        parts.push('live iNaturalist data (not the background monitor)');
         status.textContent = parts.join(' | ');
       } else {
         status.textContent =
