@@ -301,7 +301,7 @@ PAGE = """<!doctype html>
       townInput.classList.remove('selected-town');
       clearTimeout(acTimer);
       // No location selected => the feed reverts to the live stream.
-      if (feedMode !== 'live') { feedMode = 'live'; rerender(); }
+      if (feedMode !== 'live') { feedMode = 'live'; rerender(); renderStatus(); }
       if (q.length < 2) { hideResults(); rerender(); return; }
       acTimer = setTimeout(() => fetchTowns(q), 150);
       rerender();
@@ -413,6 +413,7 @@ PAGE = """<!doctype html>
         'to pull live observations for that area and group them into ' +
         'spatial clusters.';
       rerender();
+      renderStatus();
     });
 
     // --- on-demand cluster search (server-driven settings) --------------
@@ -460,13 +461,14 @@ PAGE = """<!doctype html>
           '<span class="results-error">' +
           escapeHtml(data.error || 'Search failed.') + '</span>';
         // A failed search shouldn't leave the feed blank — fall back to live.
-        if (feedMode === 'search') { feedMode = 'live'; rerender(); }
+        if (feedMode === 'search') { feedMode = 'live'; rerender(); renderStatus(); }
         return;
       }
 
       // Feed: in search mode, mirror the server's pings for the chosen area.
       if (feedMode === 'search') {
         renderFeedFromPings(data.pings || [], (data.counts || {}).pings || 0);
+        renderStatus();   // reflect the selected location in the status line
       }
 
       const where = data.center
@@ -514,20 +516,41 @@ PAGE = """<!doctype html>
     searchBtn.addEventListener('click', searchClusters);
     const es = new EventSource('/stream');
 
+    // Last status payload from the server, so we can re-render the status
+    // line when the feed mode changes (e.g. the user selects a location).
+    let lastStatus = null;
+
+    function renderStatus() {
+      if (!lastStatus) return;
+      const s = lastStatus;
+      if (feedMode === 'search' && filters.center) {
+        // The feed is scoped to the user's settings, not the poller's area.
+        const parts = [
+          'Showing ' + filters.center.label +
+            ' | within ' + filters.radiusMiles + ' mi',
+        ];
+        if (filters.fromDate) parts.push('since ' + filters.fromDate);
+        parts.push('live iNaturalist data (not the background monitor)');
+        status.textContent = parts.join(' | ');
+      } else {
+        status.textContent =
+          'Watching ' + s.area_name + ' | taxa: ' + s.taxa_count +
+          ' | rule: >=' + s.min_occurrences + ' within ' + s.cluster_radius_km +
+          ' km / ' + s.window_days + ' days' +
+          ' | last poll: ' + (s.last_poll_at || 'pending') +
+          ' | cluster alerts: ' + s.total_alerts +
+          ' | sightings: ' + s.total_sightings +
+          (s.last_poll_error ? ' | ERROR: ' + s.last_poll_error : '');
+      }
+    }
+
     es.addEventListener('status', (e) => {
-      const s = JSON.parse(e.data);
+      lastStatus = JSON.parse(e.data);
       // Bound the "since" date picker: no earlier than the API's data, no
       // later than today. Applied once we learn the bounds from the server.
-      if (s.earliest_date) fromDate.min = s.earliest_date;
-      if (s.today) fromDate.max = s.today;
-      status.textContent =
-        'Watching ' + s.area_name + ' | taxa: ' + s.taxa_count +
-        ' | rule: >=' + s.min_occurrences + ' within ' + s.cluster_radius_km +
-        ' km / ' + s.window_days + ' days' +
-        ' | last poll: ' + (s.last_poll_at || 'pending') +
-        ' | cluster alerts: ' + s.total_alerts +
-        ' | sightings: ' + s.total_sightings +
-        (s.last_poll_error ? ' | ERROR: ' + s.last_poll_error : '');
+      if (lastStatus.earliest_date) fromDate.min = lastStatus.earliest_date;
+      if (lastStatus.today) fromDate.max = lastStatus.today;
+      renderStatus();
     });
 
     es.addEventListener('sighting', (e) => {
