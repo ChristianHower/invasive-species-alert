@@ -55,6 +55,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Invasive Species Early Warning", lifespan=lifespan)
 
+# iNaturalist's public dataset effectively starts in 2008 (the site's launch
+# year). The "since" date picker is bounded to [EARLIEST_DATA_DATE, today] so a
+# user can't ask for data from before the API has any, or from the future.
+EARLIEST_DATA_DATE = "2008-01-01"
+
 
 PAGE = """<!doctype html>
 <html lang="en">
@@ -173,9 +178,17 @@ PAGE = """<!doctype html>
     // center = {lat, lng, label} or null (no location filter).
     const filters = { center: null, radiusMiles: 50, fromDate: null };
 
-    // Keep every event we've received so changing a filter re-renders
+    // Feed mode:
+    //   'live'   — the feed mirrors the live SSE stream for the configured
+    //              area (no location chosen).
+    //   'search' — a location is set, so the feed is driven by the pings the
+    //              server returns for the chosen town + radius + date, kept
+    //              in sync with the cluster search above.
+    let feedMode = 'live';
+
+    // Keep every LIVE SSE event so toggling back to live mode re-renders
     // instantly without waiting for new server events.
-    // Each item: { kind, data, lat, lng, dateStr }
+    // Each item: { kind, data, lat, lng, dateStr, text }
     const items = [];
 
     // --- distance (haversine, miles) ------------------------------------
@@ -214,8 +227,11 @@ PAGE = """<!doctype html>
       return div;
     }
 
-    // Rebuild the whole feed from `items` applying current filters.
+    // Rebuild the LIVE feed from `items` applying current filters.
+    // (Used only in 'live' mode; 'search' mode fills the feed from the
+    // server's pings via renderFeedFromPings.)
     function rerender() {
+      if (feedMode !== 'live') return;
       log.textContent = '';
       let shown = 0;
       for (const item of items) {
@@ -223,10 +239,29 @@ PAGE = """<!doctype html>
         log.prepend(renderRow(item));
         shown++;
       }
-      updateFilterNote(shown);
+      updateFilterNote(shown, items.length, 'live');
     }
 
-    function updateFilterNote(shown) {
+    // Fill the live feed from a /api/results response (search mode).
+    function renderFeedFromPings(pings, total) {
+      log.textContent = '';
+      // Newest first: pings come back newest-first from the API.
+      for (const t of pings) {
+        const loc = t.place_guess ||
+          ((t.latitude != null && t.longitude != null)
+            ? (t.latitude.toFixed(4) + ', ' + t.longitude.toFixed(4))
+            : 'unknown location');
+        const text = (t.observed_on || '') + ' ' + t.observed_species +
+                     ' @ ' + loc + '  ' + t.url;
+        const div = document.createElement('div');
+        div.className = 'row sighting';
+        div.textContent = '[sighting] ' + text;
+        log.appendChild(div);
+      }
+      updateFilterNote(pings.length, total, 'search');
+    }
+
+    function updateFilterNote(shown, total, mode) {
       const parts = [];
       if (filters.center) {
         parts.push('within ' + filters.radiusMiles + ' mi of ' +
@@ -235,17 +270,20 @@ PAGE = """<!doctype html>
         parts.push('no location filter');
       }
       if (filters.fromDate) parts.push('since ' + filters.fromDate);
-      filterNote.textContent =
-        'Showing ' + shown + ' of ' + items.length + ' events — ' +
-        parts.join(', ') + '.';
+      const verb = (mode === 'search')
+        ? 'Live observations for your settings — ' + shown + ' ping' +
+          (shown === 1 ? '' : 's')
+        : 'Showing ' + shown + ' of ' + total + ' live events';
+      filterNote.textContent = verb + ' — ' + parts.join(', ') + '.';
     }
 
-    // Append a new live event and show it if it passes the filter.
+    // Append a new live SSE event; show it only in live mode + if it passes.
     function addItem(kind, data, lat, lng, dateStr, text) {
       const item = { kind, data, lat, lng, dateStr, text };
       items.push(item);
+      if (feedMode !== 'live') return;      // search mode owns the feed
       if (passes(item)) log.prepend(renderRow(item));
-      updateFilterNote(countShown());
+      updateFilterNote(countShown(), items.length, 'live');
     }
 
     function countShown() {
@@ -262,6 +300,8 @@ PAGE = """<!doctype html>
       filters.center = null;             // typing invalidates a prior pick
       townInput.classList.remove('selected-town');
       clearTimeout(acTimer);
+      // No location selected => the feed reverts to the live stream.
+      if (feedMode !== 'live') { feedMode = 'live'; rerender(); }
       if (q.length < 2) { hideResults(); rerender(); return; }
       acTimer = setTimeout(() => fetchTowns(q), 150);
       rerender();
@@ -299,7 +339,9 @@ PAGE = """<!doctype html>
       townInput.value = t.city + ', ' + t.state;
       townInput.classList.add('selected-town');
       hideResults();
-      rerender();
+      // Selecting a location drives both the cluster search AND the feed.
+      feedMode = 'search';
+      searchClusters();
     }
 
     townInput.addEventListener('keydown', (e) => {
@@ -327,15 +369,31 @@ PAGE = """<!doctype html>
 
     townInput.addEventListener('blur', () => setTimeout(hideResults, 120));
 
+    // Debounced re-search when a setting changes while a location is active.
+    let searchTimer = null;
+    function scheduleSearchOrRerender() {
+      if (feedMode === 'search' && filters.center) {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(searchClusters, 300);
+      } else {
+        rerender();
+      }
+    }
+
     radiusInput.addEventListener('input', () => {
       const v = parseFloat(radiusInput.value);
       filters.radiusMiles = (isNaN(v) || v <= 0) ? 50 : v;
-      rerender();
+      scheduleSearchOrRerender();
     });
 
     fromDate.addEventListener('input', () => {
-      filters.fromDate = fromDate.value || null;  // "YYYY-MM-DD" or null
-      rerender();
+      // Guard against manual out-of-range entry (keyboard-typed dates ignore
+      // the min/max the picker enforces for click selection).
+      let v = fromDate.value || null;
+      if (v && fromDate.max && v > fromDate.max) { v = fromDate.max; fromDate.value = v; }
+      if (v && fromDate.min && v < fromDate.min) { v = fromDate.min; fromDate.value = v; }
+      filters.fromDate = v;
+      scheduleSearchOrRerender();
     });
 
     clearBtn.addEventListener('click', () => {
@@ -347,6 +405,13 @@ PAGE = """<!doctype html>
       radiusInput.value = '50';
       fromDate.value = '';
       hideResults();
+      // Back to the live stream for the feed; clear the search results.
+      feedMode = 'live';
+      resultsLog.textContent = '';
+      resultsNote.innerHTML =
+        'Pick a town, radius, and "since" date, then <b>Search clusters</b> ' +
+        'to pull live observations for that area and group them into ' +
+        'spatial clusters.';
       rerender();
     });
 
@@ -371,8 +436,12 @@ PAGE = """<!doctype html>
       params.set('radius_mi', String(filters.radiusMiles || 50));
       if (filters.fromDate) params.set('since', filters.fromDate);
 
+      // A location-scoped search also owns the live feed.
+      if (filters.center) feedMode = 'search';
+
       resultsNote.textContent = 'Searching…';
       resultsLog.textContent = '';
+      if (feedMode === 'search') log.textContent = '';
       try {
         const resp = await fetch('/api/results?' + params.toString());
         const data = await resp.json();
@@ -390,8 +459,16 @@ PAGE = """<!doctype html>
         resultsNote.innerHTML =
           '<span class="results-error">' +
           escapeHtml(data.error || 'Search failed.') + '</span>';
+        // A failed search shouldn't leave the feed blank — fall back to live.
+        if (feedMode === 'search') { feedMode = 'live'; rerender(); }
         return;
       }
+
+      // Feed: in search mode, mirror the server's pings for the chosen area.
+      if (feedMode === 'search') {
+        renderFeedFromPings(data.pings || [], (data.counts || {}).pings || 0);
+      }
+
       const where = data.center
         ? (data.center.city + ', ' + data.center.state +
            ' (within ' + data.radius_mi + ' mi)')
@@ -439,6 +516,10 @@ PAGE = """<!doctype html>
 
     es.addEventListener('status', (e) => {
       const s = JSON.parse(e.data);
+      // Bound the "since" date picker: no earlier than the API's data, no
+      // later than today. Applied once we learn the bounds from the server.
+      if (s.earliest_date) fromDate.min = s.earliest_date;
+      if (s.today) fromDate.max = s.today;
       status.textContent =
         'Watching ' + s.area_name + ' | taxa: ' + s.taxa_count +
         ' | rule: >=' + s.min_occurrences + ' within ' + s.cluster_radius_km +
@@ -579,6 +660,20 @@ async def api_results(
              "counts": {"pings": 0, "clusters": 0, "clustered_pings": 0}},
             status_code=400,
         )
+
+    # Clamp the window to [EARLIEST_DATA_DATE, today]: never before the API has
+    # data, never into the future.
+    earliest = datetime.fromisoformat(EARLIEST_DATA_DATE).date()
+    today = datetime.now(timezone.utc).date()
+    if d1 < earliest:
+        d1 = earliest
+    if d1 > today:
+        d1 = today
+    if d2 > today:
+        d2 = today
+    since = d1.isoformat()
+    until_val = until_val and min(d2, today).isoformat()
+    window_days = max((d2 - d1).days, 1)
 
     # --- bounding box from the town + radius ----------------------------
     if center is not None:
@@ -722,6 +817,8 @@ async def healthz() -> JSONResponse:
 
 
 def _status_payload() -> dict:
+    from datetime import datetime, timezone
+
     r = cfg.alert_rules
     return {
         "area_name": cfg.area_name,
@@ -733,6 +830,9 @@ def _status_payload() -> dict:
         "last_poll_error": poller.last_poll_error,
         "total_alerts": poller.total_alerts,
         "total_sightings": poller.total_sightings,
+        # Date-picker bounds for the "since" setting.
+        "earliest_date": EARLIEST_DATA_DATE,
+        "today": datetime.now(timezone.utc).date().isoformat(),
     }
 
 
