@@ -28,10 +28,28 @@ taxa:
   - id: 57247
     name: "Spotted Lanternfly host - Tree of Heaven (Ailanthus altissima)"
 
-# How many of the most-recent observations to pull per poll.
-# Newest-first ordering means new sightings appear at the top; we only
-# alert on IDs we have not seen before.
-per_page: 50
+# How many observations to pull per poll. Newest-first. To detect clusters
+# over a multi-day window we need a reasonable number; 200 is the max the
+# iNaturalist API returns per page and is plenty for a single bbox.
+per_page: 200
+
+# ---------------------------------------------------------------------------
+# Alerting rules — spatial clustering ("Option B").
+#
+# A single stray sighting is NOT an alert. We raise an alert only when a
+# CLUSTER forms: enough sightings of the same species close together within
+# a recent time window. This is the signal a ranger actually acts on (a new
+# hotspot forming), rather than noise from an already-widespread species.
+#
+# Individual sightings still appear on the page as a low-key activity feed;
+# only a cluster crossing the threshold produces a loud ALERT.
+# ---------------------------------------------------------------------------
+alert_rules:
+  min_occurrences: 3      # X: sightings needed to form a cluster
+  window_days: 7          # Y: only count sightings from the last N days
+  cluster_radius_km: 10   # sightings must fall within this radius of each other
+  cooldown_hours: 24      # after a cluster alerts, stay quiet for this long
+                          # for the same area+species (prevents repeat spam)
 
 # ---------------------------------------------------------------------------
 # Optional email notifications (disabled for the MVP; wired up later).

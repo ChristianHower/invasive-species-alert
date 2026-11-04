@@ -1,9 +1,14 @@
 """Notification channels.
 
-Alerts are pushed to one or more notifiers. For the MVP the only live
-channel is the web page (via the SSE broadcaster). Email is implemented but
-gated behind config and off by default; enabling it is a config change, not
-a code change.
+Two kinds of events flow through the system:
+
+  * "sighting"  — a single new observation. Low-key; shown on the page as an
+                  activity feed so you can see raw data arriving. NOT an alert.
+  * "cluster"   — a spatial cluster that crossed the threshold. This is the
+                  real ALERT: it goes to the page loudly and (optionally) email.
+
+The web page (SSE) receives both and styles them differently. Email only
+fires on cluster alerts. Console prints both but labels them.
 """
 from __future__ import annotations
 
@@ -14,25 +19,30 @@ from email.message import EmailMessage
 from typing import List, Protocol
 
 from .config import EmailConfig
-from .models import Threat
+from .models import ClusterAlert, Threat
 
 
 class Notifier(Protocol):
-    async def notify(self, threat: Threat) -> None: ...
+    async def notify_sighting(self, threat: Threat) -> None: ...
+    async def notify_cluster(self, alert: ClusterAlert) -> None: ...
 
 
 class ConsoleNotifier:
-    """Prints alerts to stdout. Useful for debugging / proof it works."""
+    """Prints events to stdout. Useful for debugging / proof it works."""
 
-    async def notify(self, threat: Threat) -> None:
-        print(f"[ALERT] {threat.summary_line()}", flush=True)
+    async def notify_sighting(self, threat: Threat) -> None:
+        print(f"[sighting] {threat.summary_line()}", flush=True)
+
+    async def notify_cluster(self, alert: ClusterAlert) -> None:
+        print(f"[ALERT] {alert.summary_line()}", flush=True)
 
 
 class SSEBroadcaster:
-    """Fans out threats to every connected web client via asyncio queues.
+    """Fans out events to every connected web client via asyncio queues.
 
-    Each connected browser gets its own queue. The poller calls ``notify``;
-    the web endpoint drains one queue per client.
+    Each connected browser gets its own queue. The poller calls the notify_*
+    methods; the web endpoint drains one queue per client. Every queued item
+    is a pre-rendered SSE event string (``event: <kind>\\ndata: <json>\\n\\n``).
     """
 
     def __init__(self) -> None:
@@ -50,16 +60,21 @@ class SSEBroadcaster:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
-    async def notify(self, threat: Threat) -> None:
-        payload = json.dumps(threat.to_dict())
+    async def _broadcast(self, event: str, payload: dict) -> None:
+        msg = f"event: {event}\ndata: {json.dumps(payload)}\n\n"
         async with self._lock:
             subscribers = list(self._subscribers)
         for q in subscribers:
-            # Never let a slow/full client block the poller.
             try:
-                q.put_nowait(payload)
+                q.put_nowait(msg)
             except asyncio.QueueFull:
                 pass
+
+    async def notify_sighting(self, threat: Threat) -> None:
+        await self._broadcast("sighting", threat.to_dict())
+
+    async def notify_cluster(self, alert: ClusterAlert) -> None:
+        await self._broadcast("cluster", alert.to_dict())
 
     @property
     def client_count(self) -> int:
@@ -67,28 +82,40 @@ class SSEBroadcaster:
 
 
 class EmailNotifier:
-    """Sends alerts over SMTP. Disabled unless config.email.enabled is true.
+    """Sends CLUSTER alerts over SMTP. Off unless config.email.enabled.
 
-    SMTP is blocking, so we run it in a thread to avoid stalling the loop.
+    Individual sightings are intentionally NOT emailed (too noisy); only
+    threshold-crossing clusters are. SMTP is blocking, so we run it in a
+    thread to avoid stalling the event loop.
     """
 
     def __init__(self, cfg: EmailConfig) -> None:
         self.cfg = cfg
 
-    async def notify(self, threat: Threat) -> None:
+    async def notify_sighting(self, threat: Threat) -> None:
+        return  # deliberately silent for single sightings
+
+    async def notify_cluster(self, alert: ClusterAlert) -> None:
         if not self.cfg.enabled or not self.cfg.recipients:
             return
-        await asyncio.to_thread(self._send_sync, threat)
+        await asyncio.to_thread(self._send_sync, alert)
 
-    def _send_sync(self, threat: Threat) -> None:
+    def _send_sync(self, alert: ClusterAlert) -> None:
         msg = EmailMessage()
-        msg["Subject"] = f"[Invasive species alert] {threat.observed_species}"
+        msg["Subject"] = (
+            f"[Invasive species CLUSTER] {alert.count}x {alert.observed_species}"
+        )
         msg["From"] = self.cfg.from_address or self.cfg.username
         msg["To"] = ", ".join(self.cfg.recipients)
-        msg.set_content(
-            "A new potential invasive-species sighting was logged:\n\n"
-            f"{threat.summary_line()}\n"
-        )
+        body_lines = [
+            "A cluster of invasive-species sightings crossed the alert threshold:",
+            "",
+            alert.summary_line(),
+            "",
+            "Observations in this cluster:",
+        ]
+        body_lines += [f"  - {u}" for u in alert.observation_urls]
+        msg.set_content("\n".join(body_lines) + "\n")
         with smtplib.SMTP(self.cfg.smtp_host, self.cfg.smtp_port, timeout=30) as s:
             if self.cfg.use_tls:
                 s.starttls()

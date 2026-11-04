@@ -4,4 +4,6 @@ __pycache__/
 venv/
 seen_observations.json
 seen_observations.json.tmp
+observation_store.json
+observation_store.json.tmp
 .DS_Store

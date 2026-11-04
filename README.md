@@ -11,17 +11,36 @@ No API keys, no data-access requests. All data comes from open endpoints.
 ## How it works
 
 ```
-iNaturalist API  ──poll──►  background poller  ──new sighting──►  notifiers
-                                                                  ├─ web page (SSE)
-                                                                  ├─ console
-                                                                  └─ email (optional)
+iNaturalist API  ──poll──►  background poller  ──┬─ new sighting ─► activity feed (page)
+                                                 └─ CLUSTER forms ─► ALERT ─► page + email
 ```
 
 - The **poller** runs inside the web server process on a timer.
-- It de-duplicates against observation IDs it has already seen
-  (`seen_observations.json`), so you only get alerted once per sighting.
-- On first run it **seeds** the seen-set silently (no backlog spam), then
-  alerts only on genuinely new observations.
+- Each poll pulls recent observations **within the alert window** and keeps a
+  rolling record of them (`observation_store.json`), pruning anything older.
+- **A single stray sighting is not an alert.** Individual sightings stream to
+  the page as a low-key grey activity feed. An **alert** (red) fires only when a
+  **spatial cluster** forms — enough sightings of the same species close
+  together within the window. That's the "a new hotspot is forming" signal a
+  ranger actually acts on.
+- Once a cluster alerts, a **cooldown** suppresses repeat alerts for that same
+  area + species for a configurable number of hours.
+- On first run it **seeds** the window silently (no feed spam), but clustering
+  still runs so a pre-existing hotspot can alert immediately.
+
+## Alerting rules (spatial clustering)
+
+Configured under `alert_rules` in `config.yaml`:
+
+| Knob                | Meaning                                                   | Default |
+|---------------------|-----------------------------------------------------------|---------|
+| `min_occurrences`   | Sightings needed to form a cluster                        | 3       |
+| `window_days`       | Only count sightings from the last N days                 | 7       |
+| `cluster_radius_km` | Sightings must fall within this radius of each other      | 10      |
+| `cooldown_hours`    | After a cluster alerts, stay quiet this long (same area)  | 24      |
+
+Clusters are detected per species: 2 lanternflies + 1 ash borer in one spot is
+**not** a cluster, because neither species hits the threshold on its own.
 
 ## Quick start
 
@@ -34,6 +53,12 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Open <http://127.0.0.1:8000> — new sightings stream in as plain text.
 Health/status JSON is at <http://127.0.0.1:8000/healthz>.
+
+### Test endpoints
+
+- `GET /test-alert` — inject a synthetic **cluster** alert (red row) to verify
+  the alert path end-to-end without waiting for a real cluster.
+- `GET /test-sighting` — inject a single synthetic sighting (grey feed row).
 
 ## Configuration
 

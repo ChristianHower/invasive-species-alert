@@ -40,12 +40,21 @@ class EmailConfig:
 
 
 @dataclass
+class AlertRules:
+    min_occurrences: int = 3
+    window_days: int = 7
+    cluster_radius_km: float = 10.0
+    cooldown_hours: float = 24.0
+
+
+@dataclass
 class Config:
     poll_interval_seconds: int
     bounding_box: BoundingBox
     area_name: str
     taxa: List[Taxon]
     per_page: int
+    alert_rules: AlertRules
     email: EmailConfig
 
     @property
@@ -94,11 +103,20 @@ def load_config(path: str | None = None) -> Config:
         recipients=list(email_raw.get("recipients", []) or []),
     )
 
+    rules_raw = raw.get("alert_rules", {}) or {}
+    alert_rules = AlertRules(
+        min_occurrences=int(rules_raw.get("min_occurrences", 3)),
+        window_days=int(rules_raw.get("window_days", 7)),
+        cluster_radius_km=float(rules_raw.get("cluster_radius_km", 10.0)),
+        cooldown_hours=float(rules_raw.get("cooldown_hours", 24.0)),
+    )
+
     return Config(
         poll_interval_seconds=int(raw.get("poll_interval_seconds", 300)),
         bounding_box=bounding_box,
         area_name=str(raw.get("area_name", "the monitored area")),
         taxa=taxa,
         per_page=int(raw.get("per_page", 50)),
+        alert_rules=alert_rules,
         email=email,
     )

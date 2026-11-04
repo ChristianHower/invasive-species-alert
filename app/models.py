@@ -1,8 +1,8 @@
 """Simple normalized data shapes used across the app."""
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
-from typing import Optional
+from dataclasses import dataclass, asdict, field
+from typing import List, Optional
 
 
 @dataclass
@@ -38,4 +38,40 @@ class Threat:
             f"{self.observed_species} seen at {loc} "
             f"(observed {self.observed_on or 'date unknown'}, "
             f"logged {self.created_at}) by {self.observer} — {self.url}"
+        )
+
+
+@dataclass
+class ClusterAlert:
+    """A spatial cluster of sightings that crossed the alert threshold.
+
+    This is the thing that actually constitutes an "alert" under Option B:
+    enough sightings of one species close together within the time window.
+    """
+
+    taxon_id: int
+    taxon_name: str
+    observed_species: str
+    count: int                       # how many sightings in the cluster
+    window_days: int                 # the window the count applies to
+    radius_km: float                 # the radius the cluster fits within
+    center_lat: float                # centroid of the cluster
+    center_lng: float
+    place_guess: str                 # representative location text
+    first_observed: str              # earliest observed_on in the cluster
+    last_observed: str               # latest observed_on in the cluster
+    observation_ids: List[int] = field(default_factory=list)
+    observation_urls: List[str] = field(default_factory=list)
+    detected_at: str = ""            # when we raised this alert (ISO)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def summary_line(self) -> str:
+        return (
+            f"CLUSTER: {self.count} {self.observed_species} sightings within "
+            f"{self.radius_km:g} km near {self.place_guess or f'{self.center_lat:.4f}, {self.center_lng:.4f}'} "
+            f"in the last {self.window_days} days "
+            f"(first {self.first_observed or '?'}, latest {self.last_observed or '?'}). "
+            f"Map: https://www.google.com/maps?q={self.center_lat:.5f},{self.center_lng:.5f}"
         )
