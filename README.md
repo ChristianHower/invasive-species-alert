@@ -2,45 +2,142 @@
 
 A lightweight, **set-it-and-forget-it** early-warning service for invasive
 species. It polls the public [iNaturalist API](https://api.inaturalist.org/v1/docs/)
-for new observations of configured invasive taxa inside a geographic bounding
-box and **pushes** alerts — first to a bare-bones live web page, and optionally
-by email.
+for introduced species observed in a region (Ohio by default), ranks them by how
+fast they are spreading, and **pushes** alerts to a live web page and,
+optionally, by email.
 
 No API keys, no data-access requests. All data comes from open endpoints.
+
+Design rationale and decisions:
+[docs/superpowers/specs/2026-11-16-introduced-species-discovery-design.md](docs/superpowers/specs/2026-11-16-introduced-species-discovery-design.md).
 
 ## How it works
 
 ```
-iNaturalist API  ──poll──►  background poller  ──┬─ new sighting ─► activity feed (page)
-                                                 └─ CLUSTER forms ─► ALERT ─► page + email
+iNaturalist (introduced=true, place)  ──poll──►  discovery cycle
+        │                                            │
+        ├─ threat track  (species on threat_list.yaml)├─► spread score ─► ranked list (page)
+        └─ new track     (few all-time records here)  └─► ALERT ─► page + email
 ```
 
-- The **poller** runs inside the web server process on a timer.
-- Each poll pulls recent observations **within the alert window** and keeps a
-  rolling record of them (`observation_store.json`), pruning anything older.
-- **A single stray sighting is not an alert.** Individual sightings stream to
-  the page as a low-key grey activity feed. An **alert** (red) fires only when a
-  **spatial cluster** forms — enough sightings of the same species close
-  together within the window. That's the "a new hotspot is forming" signal a
-  ranger actually acts on.
-- Once a cluster alerts, a **cooldown** suppresses repeat alerts for that same
-  area + species for a configurable number of hours.
-- On first run it **seeds** the window silently (no feed spam), but clustering
-  still runs so a pre-existing hotspot can alert immediately.
+Each poll (default every 15 minutes) runs one discovery cycle:
 
-## Alerting rules (spatial clustering)
+1. **Introduced-species pull.** Asks iNaturalist for species flagged
+   `introduced=true` (and `captive=false`) in the configured place that have
+   observations in the recent window. Nothing is hard-coded about *which*
+   species; the list is discovered every cycle.
+2. **Two tracks.** Each candidate lands on one of:
+   - **threat** - it (or an ancestor taxon) is in `threat_list.yaml`.
+   - **new** - not on the list, but it has at most `novelty_max_records`
+     all-time observations in the place, or it is already being tracked as new.
+   Common introduced species (honey bee, dandelion, house sparrow) have too many
+   records to be "new" and are not on the list, so they never appear.
+3. **Spread score.** For each tracked species the current window is compared with
+   the prior one on a grid (see below).
+4. **Ranking and alerts.** Assessments are ranked ALERT first, then by score,
+   then by recent count, and pushed to the page. Alerts that pass the re-alert
+   rules are also sent to the notifiers.
 
-Configured under `alert_rules` in `config.yaml`:
+Individual sightings of tracked species stream to the page as a low-key activity
+feed. On the very first run (no store file yet) the feed is seeded silently and
+no "new area" alerts fire, since there is no history to compare against.
 
-| Knob                | Meaning                                                   | Default |
-|---------------------|-----------------------------------------------------------|---------|
-| `min_occurrences`   | Sightings needed to form a cluster                        | 3       |
-| `window_days`       | Only count sightings from the last N days                 | 7       |
-| `cluster_radius_km` | Sightings must fall within this radius of each other      | 10      |
-| `cooldown_hours`    | After a cluster alerts, stay quiet this long (same area)  | 24      |
+State (observations, baselines, grid cells, last alerts, new-track membership)
+lives in `observation_store.json` and is pruned to the lookback window.
 
-Clusters are detected per species: 2 lanternflies + 1 ash borer in one spot is
-**not** a cluster, because neither species hits the threshold on its own.
+## Alerting rules
+
+### Spread score
+
+```
+score = weight_new_cells    * (cells occupied now that were not occupied before)
+      + weight_observer_growth * log2(observer_growth)   # only if growth > 1
+      + weight_cluster      * (1 if a spatial cluster exists else 0)
+```
+
+- Cells are `cell_km` squares; "new" means not seen in the lookback history.
+- `observer_growth` is distinct observers in the current window over the prior
+  window, adjusted for overall observing effort in the region.
+- A cluster is `min_occurrences` sightings within `cluster_radius_km` inside the
+  recent window.
+
+A species is an **ALERT** when its score is at or above `alert_threshold`, or on
+a **first arrival**; otherwise it is **WATCH**.
+
+| Config key (`config.yaml`)     | Meaning                                             | Default |
+|--------------------------------|-----------------------------------------------------|---------|
+| `place_id`                     | iNaturalist place to monitor (31 = Ohio)            | 31      |
+| `poll_interval_seconds`        | Time between cycles                                 | 900     |
+| `discovery.recent_window_days` | "Current" window for counts and spread              | 14      |
+| `discovery.spread_lookback_days` | History kept for spread comparison                | 56      |
+| `discovery.novelty_max_records`| Max all-time records to count as "new"              | 25      |
+| `discovery.graduation_quiet_days` | Drop a new species after this long with no spread | 90      |
+| `discovery.baseline_refresh_hours` | How often all-time counts are refreshed         | 24      |
+| `spread.cell_km`               | Grid cell size                                      | 10      |
+| `spread.weight_new_cells`      | Weight of newly occupied cells                      | 1.0     |
+| `spread.weight_observer_growth`| Weight of observer growth                           | 2.0     |
+| `spread.weight_cluster`        | Weight of the cluster signal                        | 1.0     |
+| `spread.alert_threshold`       | Score that raises an ALERT                          | 2.0     |
+| `alert_rules.min_occurrences`  | Sightings needed to form a cluster                  | 3       |
+| `alert_rules.cluster_radius_km`| Cluster radius                                      | 10      |
+| `alert_rules.cooldown_hours`   | Quiet period before re-alerting a species           | 24      |
+
+### First-arrival alerts
+
+A new-track species whose all-time record count in the place is no larger than
+its count in the lookback window has effectively just arrived (all its records
+are recent). It alerts immediately as "First record in <area>", regardless of
+score.
+
+### 90-day graduation
+
+A new-track species stays on the new track while it keeps showing spread (new
+cells, a cluster, or growing observers). After `graduation_quiet_days` (90) with
+no spread it graduates off the list. Threat-list species are never on the new
+track.
+
+### Re-alert rules
+
+A species that already alerted is re-alerted only if it occupies a grid cell not
+covered by the previous alert, or if the cooldown (`cooldown_hours`) has passed
+**and** its score has risen above the score at the last alert. Otherwise it stays
+quiet.
+
+## Columbus filtered view
+
+The page and `GET /api/results` show the ranked list filtered to species with
+current-window sightings near a town. Defaults come from `default_town`,
+`default_state` and `default_radius_mi` in `config.yaml` (Columbus, OH, 50 mi);
+change them on the page or with query parameters:
+
+```
+/api/results?town=Dayton&state=OH&radius_mi=25
+```
+
+It is served from in-memory assessments and the store, with no extra iNaturalist
+calls. `GET /api/towns?q=col` powers the town autocomplete.
+
+## Threat list
+
+Known threats live in `threat_list.yaml`. Matching is on the iNaturalist taxon
+id **or any ancestor id**, so a genus entry covers all its species.
+
+To add an entry:
+
+1. Find the taxon id in its iNaturalist URL, e.g.
+   `inaturalist.org/taxa/324726-Lycorma-delicatula` -> `324726`.
+2. Verify it at `https://api.inaturalist.org/v1/taxa/<id>` - the `name` should be
+   the species you expect.
+3. Append to `threat_list.yaml`:
+
+   ```yaml
+   - id: 324726
+     name: "Spotted Lanternfly (Lycorma delicatula)"
+     source: "Ohio Dept. of Agriculture quarantine pest"
+   ```
+
+The scientific name should appear in `name`; the service logs a warning if an id
+resolves to a different taxon than the one listed.
 
 ## Quick start
 
@@ -51,26 +148,12 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000> — new sightings stream in as plain text.
-Health/status JSON is at <http://127.0.0.1:8000/healthz>.
+Open <http://127.0.0.1:8000>. Health/status JSON is at `/healthz`.
 
 ### Test endpoints
 
-- `GET /test-alert` — inject a synthetic **cluster** alert (red row) to verify
-  the alert path end-to-end without waiting for a real cluster.
-- `GET /test-sighting` — inject a single synthetic sighting (grey feed row).
-
-## Configuration
-
-Everything a deployer needs is in **`config.yaml`**:
-
-- `bounding_box` — the area to watch (defaults to Pennsylvania, USA).
-- `taxa` — the invasive species to watch, by iNaturalist `taxon_id`.
-- `poll_interval_seconds` — how often to check (default 300s).
-- `email` — optional SMTP alerts (off by default).
-
-Find a species' `taxon_id` in its iNaturalist URL, e.g.
-`inaturalist.org/taxa/324726-Lycorma-delicatula` → `324726`.
+- `GET /test-alert` - inject a synthetic ALERT row to verify the alert path.
+- `GET /test-sighting` - inject a single synthetic sighting.
 
 ## Optional email alerts
 
@@ -78,9 +161,32 @@ Set `email.enabled: true` in `config.yaml` and fill in SMTP details and
 `recipients`. Use an app password, not your real password, and do **not**
 commit real secrets.
 
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+Tests never touch the network.
+
+### Live check
+
+`scripts/live_check.py` runs one real cycle against the iNaturalist API with a
+temporary store (a cold start) and prints the ranked list as
+`[TRACK] [PRIORITY] scientific name - reason - score`:
+
+```bash
+.venv/bin/python -m scripts.live_check
+```
+
+It makes read-only requests at >=1s spacing (about 30-90s) and exits non-zero
+unless Lycorma delicatula is on the threat track, honey bee, dandelion and house
+sparrow are absent, and no cold-start "new area" alerts appear.
+
 ## Notes / limits
 
-- iNaturalist asks for < 60 requests/min; the default 5-minute interval is
-  well within that.
+- iNaturalist asks for < 60 requests/min; requests are throttled to >=1s apart
+  and retried (max 3) on 429/5xx.
 - State is a single JSON file; fine for one instance. For multiple instances
-  or high scale you'd swap `SeenStore` for a shared database.
+  you would swap `ObservationStore` for a shared database.
