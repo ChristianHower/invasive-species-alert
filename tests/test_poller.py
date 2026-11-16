@@ -162,3 +162,49 @@ def test_email_subject_format(monkeypatch):
     assert msg["Subject"] == "[Invasive species ALERT] Spotted Lanternfly — Spread into 2 new areas"
     body = msg.get_content()
     assert "USDA" in body and "observations/9" in body and "google.com/maps" in body
+
+
+def _boom():
+    return httpx.HTTPStatusError(
+        "boom", request=httpx.Request("GET", "http://x"), response=httpx.Response(500)
+    )
+
+
+def test_sightings_not_lost_when_cycle_fails_after_observations(tmp_path):
+    c = new_species_client()
+    p, n, _ = make_poller(tmp_path, c)
+    run(p.run_cycle())
+    c.observations.append(raw_obs(11, NEWSP, 41.0, -83.0, "2026-11-14"))
+    orig = c.fetch_total_observations
+
+    async def failing(region, d1, d2):
+        raise _boom()
+
+    c.fetch_total_observations = failing
+    run(p.run_cycle())
+    assert p.last_poll_error.startswith("HTTPStatusError")
+    assert [t.observation_id for t in n.sightings] == [10]
+    c.fetch_total_observations = orig
+    run(p.run_cycle())
+    assert [t.observation_id for t in n.sightings] == [10, 11]
+
+
+def test_failed_cold_cycle_keeps_cold_start(tmp_path):
+    c = FakeClient()
+    c.candidates = [cand(LANTERNFLY, "Spotted Lanternfly")]
+    c.all_time = {LANTERNFLY: 200}
+    c.observations = [
+        raw_obs(1, LANTERNFLY, 40.0, -83.0, "2026-11-10"),
+        raw_obs(2, LANTERNFLY, 41.0, -83.0, "2026-11-11"),
+    ]
+    c.fail = _boom()
+    p, n, store = make_poller(tmp_path, c, warm=False)
+    run(p.run_cycle())
+    assert p.last_poll_error
+    c.fail = None
+    run(p.run_cycle())
+    assert n.sightings == []
+    (a,) = p.assessments
+    assert a.new_cells == 0
+    hist = store.get_cell_history(LANTERNFLY)
+    assert len(hist) == 2 and all(h["seeded"] for h in hist.values())

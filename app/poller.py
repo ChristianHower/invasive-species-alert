@@ -102,8 +102,8 @@ class Poller:
     async def run_cycle(self) -> None:
         now = self.now_fn()
         self.last_poll_at = now.isoformat()
+        # Cold stays set until a cycle completes successfully (spec 6.5).
         cold = self.store.is_new_store and self._first_cycle
-        self._first_cycle = False
         try:
             result = await self._assess(now, cold)
         except Exception as exc:  # network / API hiccup shouldn't kill the loop
@@ -111,6 +111,7 @@ class Poller:
             print(f"[poller] cycle error: {self.last_poll_error}", flush=True)
             return
         self.last_poll_error = None
+        self._first_cycle = False
         ranked, cells_by_taxon, sightings = result
         self.assessments = ranked
 
@@ -185,6 +186,18 @@ class Poller:
                 store.set_baseline(tid, fresh_all[tid], now_iso, fresh_look[tid])
                 all_time[tid] = fresh_all[tid]
 
+        # Stage 5 (run before stage 4 so no API call can fail after
+        # store.add has persisted records whose sightings are not yet streamed).
+        current_total = await client.fetch_total_observations(
+            region, bounds.current_start.isoformat(), bounds.today.isoformat()
+        )
+        prior_total = await client.fetch_total_observations(
+            region,
+            bounds.prior_start.isoformat(),
+            (bounds.current_start - timedelta(days=1)).isoformat(),
+        )
+        effort = effort_ratio(current_total, prior_total)
+
         # Stage 4: observations for every tracked taxon.
         tracked = [c.candidate.taxon_id for c in classified]
         sightings: List[Threat] = []
@@ -199,17 +212,6 @@ class Poller:
                     t.track = track_by_taxon.get(rec.taxon_id, "")
                     if not cold:
                         sightings.append(t)
-
-        # Stage 5: overall observation effort.
-        current_total = await client.fetch_total_observations(
-            region, bounds.current_start.isoformat(), bounds.today.isoformat()
-        )
-        prior_total = await client.fetch_total_observations(
-            region,
-            bounds.prior_start.isoformat(),
-            (bounds.current_start - timedelta(days=1)).isoformat(),
-        )
-        effort = effort_ratio(current_total, prior_total)
 
         # Stage 6: cells and spread metrics.
         metrics = {}
