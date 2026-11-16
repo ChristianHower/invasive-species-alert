@@ -59,6 +59,7 @@ class Poller:
         self._task: Optional[asyncio.Task] = None
         self._stop: Optional[asyncio.Event] = None  # created inside the running loop
         self._first_cycle = True
+        self.ever_succeeded: bool = False
 
         # Lightweight status, surfaced on the web page for reassurance.
         self.last_poll_at: Optional[str] = None
@@ -90,7 +91,11 @@ class Poller:
         except Exception as exc:  # validation must never block polling
             print(f"[poller] threat list validation failed: {exc}", flush=True)
         while not self._stop.is_set():
-            await self.run_cycle()
+            try:
+                await self.run_cycle()
+            except Exception as exc:  # the loop must outlive any single cycle
+                self.last_poll_error = f"{type(exc).__name__}: {exc}"
+                print(f"[poller] unexpected error: {self.last_poll_error}", flush=True)
             try:
                 await asyncio.wait_for(
                     self._stop.wait(), timeout=self.cfg.poll_interval_seconds
@@ -110,8 +115,6 @@ class Poller:
             self.last_poll_error = f"{type(exc).__name__}: {exc}"
             print(f"[poller] cycle error: {self.last_poll_error}", flush=True)
             return
-        self.last_poll_error = None
-        self._first_cycle = False
         ranked, cells_by_taxon, sightings = result
         self.assessments = ranked
 
@@ -134,8 +137,17 @@ class Poller:
             except Exception as exc:
                 self._notifier_failed(notifier, "assessments", exc)
 
-        self.store.prune()
-        self.store.save()
+        try:
+            self.store.prune(self.bounds.lookback_start)
+            self.store.mark_seeded()
+            self.store.save()
+        except OSError as exc:
+            self.last_poll_error = f"{type(exc).__name__}: {exc}"
+            print(f"[poller] store error: {self.last_poll_error}", flush=True)
+            return
+        self.last_poll_error = None
+        self._first_cycle = False
+        self.ever_succeeded = True
 
     async def _assess(self, now: datetime, cold: bool):
         cfg = self.cfg
@@ -162,7 +174,10 @@ class Poller:
         if stale:
             counts = await client.fetch_counts_for_taxa(region, stale)
             for tid, n in counts.items():
-                store.set_baseline(tid, n, now_iso)
+                # 0 means "unknown" (the API may list the taxon under its
+                # descendants); leave the baseline unset so classify drops it.
+                if n >= 1:
+                    store.set_baseline(tid, n, now_iso)
         all_time: Dict[int, int] = {
             c.taxon_id: store.get_baseline(c.taxon_id)["all_time_count"]
             for c in candidates
@@ -183,8 +198,9 @@ class Poller:
                 region, new_ids, d1=lookback_iso
             )
             for tid in new_ids:
-                store.set_baseline(tid, fresh_all[tid], now_iso, fresh_look[tid])
-                all_time[tid] = fresh_all[tid]
+                if fresh_all[tid] >= 1:  # 0 = unknown, keep the earlier baseline
+                    store.set_baseline(tid, fresh_all[tid], now_iso, fresh_look[tid])
+                    all_time[tid] = fresh_all[tid]
 
         # Stage 5 (run before stage 4 so no API call can fail after
         # store.add has persisted records whose sightings are not yet streamed).
@@ -217,8 +233,14 @@ class Poller:
         metrics = {}
         for tid in tracked:
             recs = store.records_for_taxon(tid)
+            # A threat taxon tracked for the first time (e.g. just added to the
+            # threat list) is an established species, not an arrival: seed it.
+            first_threat = (
+                track_by_taxon[tid] == "threat" and not store.get_cell_history(tid)
+            )
             store.record_cells(
-                tid, cells_by_first_seen(recs, cfg.spread.cell_km), seeded=cold
+                tid, cells_by_first_seen(recs, cfg.spread.cell_km),
+                seeded=cold or first_threat,
             )
             metrics[tid] = spread_metrics(
                 recs, store.get_cell_history(tid), bounds, effort,

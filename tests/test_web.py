@@ -57,6 +57,7 @@ def web(tmp_path, monkeypatch):
     monkeypatch.setattr(m.poller, "assessments", [
         _assessment(100, "Columbus Bug"), _assessment(200, "Cleveland Bug", "new"),
     ])
+    monkeypatch.setattr(m.poller, "ever_succeeded", True)
     monkeypatch.setattr(m.poller, "recent_alerts", [])
     monkeypatch.setattr(m.poller, "bounds", None)
     with TestClient(m.app) as c:
@@ -127,3 +128,17 @@ def test_page_has_no_date_picker(web):
     body = web.get("/").text
     assert 'id="threats"' in body and 'id="new-species"' in body
     assert "from-date" not in body
+
+
+def test_results_pending_before_first_check(web):
+    m.poller.assessments = []
+    m.poller.ever_succeeded = False
+    r = web.get("/api/results", params={"town": "Denver", "state": "CO"})
+    body = r.json()
+    assert r.status_code == 200
+    assert body["pending"] is True and body["error"] is None
+    assert body["assessments"] == []
+
+
+def test_results_not_pending_after_check(web):
+    assert web.get("/api/results").json()["pending"] is False

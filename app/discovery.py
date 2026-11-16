@@ -172,10 +172,10 @@ def spread_metrics(
 
     obs_cur = len({r.user_id for r in current if r.user_id})
     obs_prior = len({r.user_id for r in prior if r.user_id})
-    if obs_cur >= spread.min_observers_for_growth:
+    if obs_cur >= spread.min_observers_for_growth and obs_cur > obs_prior:
         growth = (obs_cur / max(obs_prior, 1)) / max(effort, 0.1)
     else:
-        growth = 1.0  # too few observers for growth to be a signal
+        growth = 1.0  # too few observers, or no increase: not a growth signal
 
     has_cluster = bool(
         cluster_records(
@@ -242,6 +242,7 @@ def decide(
     first_arrival = (
         c.track == "new"
         and lookback_count is not None
+        and all_time_count >= 1
         and all_time_count <= lookback_count
     )
     is_alert = first_arrival or m.spread_score >= spread.alert_threshold

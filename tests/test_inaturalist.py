@@ -77,11 +77,11 @@ def test_counts_for_taxa_batches_and_zero_fills():
     assert h.params(2)["d1"] == "2026-10-01"
 
 
-def test_observations_id_above_paging():
+def test_observations_id_below_paging():
     pages = [
-        [fx.observation(i) for i in range(1, 201)],
-        [fx.observation(i) for i in range(201, 401)],
-        [fx.observation(i) for i in range(401, 408)],
+        [fx.observation(i) for i in range(407, 207, -1)],
+        [fx.observation(i) for i in range(207, 7, -1)],
+        [fx.observation(i) for i in range(7, 0, -1)],
     ]
 
     def handler(req):
@@ -92,19 +92,20 @@ def test_observations_id_above_paging():
     threats, records = asyncio.run(h.client.fetch_observations_for_taxa(REGION, [100], "2026-11-01"))
     assert len(h.requests) == 3
     assert len(threats) == 407 and len(records) == 407
-    assert h.params(1)["id_above"] == "200"
-    assert h.params(2)["id_above"] == "400"
+    assert "id_below" not in h.params(0)
+    assert h.params(1)["id_below"] == "208"
+    assert h.params(2)["id_below"] == "8"
     p = h.params(0)
     assert p["geo"] == "true" and p["captive"] == "false"
-    assert p["order_by"] == "id" and p["order"] == "asc" and p["per_page"] == "200"
+    assert p["order_by"] == "id" and p["order"] == "desc" and p["per_page"] == "200"
     assert p["place_id"] == "31"
 
 
-def test_observation_page_cap(capsys):
+def test_observation_page_cap_drops_oldest(capsys):
     def handler(req):
-        start = len(h.requests) * 200
+        start = 10000 - len(h.requests) * 200
         return httpx.Response(
-            200, json=fx.observations_page([fx.observation(start + i + 1) for i in range(200)], 9999)
+            200, json=fx.observations_page([fx.observation(start - i) for i in range(200)], 9999)
         )
 
     h = Harness(handler)
@@ -113,6 +114,8 @@ def test_observation_page_cap(capsys):
     )
     assert len(h.requests) == 2
     assert len(threats) == 400
+    assert max(t.observation_id for t in threats) == 9800  # newest kept
+    assert h.params(1)["id_below"] == "9601"
     assert "page cap" in capsys.readouterr().out
 
 

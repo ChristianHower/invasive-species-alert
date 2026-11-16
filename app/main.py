@@ -35,7 +35,9 @@ from .threats import load_threat_list
 # --- shared singletons -------------------------------------------------------
 cfg = load_config()
 threats = load_threat_list(cfg.threat_list_path, cfg.legacy_taxa)
-store = ObservationStore(retention_days=cfg.discovery.spread_lookback_days)
+store = ObservationStore(
+    retention_days=cfg.discovery.spread_lookback_days, place_id=cfg.place_id
+)
 client = INatClient()
 broadcaster = SSEBroadcaster()
 notifiers = [ConsoleNotifier(), broadcaster]
@@ -124,6 +126,13 @@ async def api_results(
             datetime.now(timezone.utc).date(), cfg.discovery
         ).current_start
 
+    if not poller.ever_succeeded and not poller.assessments:
+        return JSONResponse(
+            {"center": center, "radius_mi": radius_mi, "assessments": [],
+             "counts": {"threat": 0, "new": 0, "alert": 0},
+             "error": None, "pending": True}
+        )
+
     items = filter_near(
         poller.assessments, store.records_for_taxon,
         center["lat"], center["lng"], radius_mi, current_start,
@@ -150,6 +159,7 @@ async def api_results(
                 "alert": sum(1 for i in items if i["priority"] == "ALERT"),
             },
             "error": error,
+            "pending": False,
         }
     )
 

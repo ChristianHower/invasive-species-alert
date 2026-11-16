@@ -39,11 +39,23 @@ Each poll (default every 15 minutes) runs one discovery cycle:
    rules are also sent to the notifiers.
 
 Individual sightings of tracked species stream to the page as a low-key activity
-feed. On the very first run (no store file yet) the feed is seeded silently and
-no "new area" alerts fire, since there is no history to compare against.
+feed. Observations are fetched newest-first (`order=desc`, paged with
+`id_below`), so if the page cap is ever hit it is the oldest lookback data that
+is dropped, never the newest sightings.
+
+**Cold start.** A store is "cold" until a cycle has completed successfully and
+written `"seeded_complete": true` (plus the configured `place_id`). While cold,
+the feed is seeded silently and no "new area" alerts fire, since there is no
+history to compare against. A store file that is missing, corrupt, from before
+this pipeline (no marker), from a crashed first cycle, or recorded for a
+different `place_id` is discarded entirely and re-seeded; the old records are
+not carried over. Stores that are already seeded for the same place resume
+normally.
 
 State (observations, baselines, grid cells, last alerts, new-track membership)
-lives in `observation_store.json` and is pruned to the lookback window.
+lives in `observation_store.json`. Observations dated before the lookback start
+(today minus `spread_lookback_days`) are pruned at the end of each cycle; grid
+cell history is never pruned.
 
 ## Alerting rules
 
@@ -59,9 +71,10 @@ score = weight_new_cells    * (cells occupied now that were not occupied before)
 - `observer_growth` is distinct observers in the current window over the prior
   window, adjusted for overall observing effort in the region.
 - Observer growth only counts when there are at least
-  `min_observers_for_growth` (3) distinct observers in the current window;
-  below that it is treated as 1.0 (no signal), which keeps low-activity noise
-  from scoring.
+  `min_observers_for_growth` (3) distinct observers in the current window
+  **and** more observers than the prior window; otherwise it is treated as 1.0
+  (no signal). This keeps low-activity noise, and seasonal drops in overall
+  effort that inflate the ratio, from scoring.
 - A cluster is `min_occurrences` sightings within `cluster_radius_km` inside the
   recent window.
 
@@ -140,6 +153,11 @@ To add an entry:
      name: "Spotted Lanternfly (Lycorma delicatula)"
      source: "Ohio Dept. of Agriculture quarantine pest"
    ```
+
+Adding a species to the list while the service is running does not raise
+spread alerts for its existing range: a threat taxon tracked for the first time
+has its current cells recorded as already-occupied (seeded). Only new-track
+species keep real first-seen dates.
 
 The scientific name should appear in `name`; the service logs a warning if an id
 resolves to a different taxon than the one listed.

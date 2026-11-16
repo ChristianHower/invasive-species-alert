@@ -237,10 +237,10 @@ class INatClient:
                 params.update(
                     taxon_id=",".join(str(t) for t in batch),
                     captive="false", geo="true", d1=d1,
-                    order_by="id", order="asc", per_page=OBSERVATIONS_PER_PAGE,
+                    order_by="id", order="desc", per_page=OBSERVATIONS_PER_PAGE,
                 )
                 if last_id is not None:
-                    params["id_above"] = last_id
+                    params["id_below"] = last_id
                 data = await self.get_json("/observations", params)
                 results = data.get("results") or []
                 for obs in results:
@@ -249,7 +249,7 @@ class INatClient:
                     records.append(r)
                 if len(results) < OBSERVATIONS_PER_PAGE:
                     break
-                last_id = max(int(o["id"]) for o in results)
+                last_id = min(int(o["id"]) for o in results)
                 if page == max_pages - 1:
                     print(f"[inat] WARNING page cap hit for batch starting {batch[0]}")
         return threats, records

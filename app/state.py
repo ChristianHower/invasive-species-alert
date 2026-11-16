@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, asdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime
 from typing import Dict, Iterable, List, Optional
 
 _DEFAULT_PATH = os.path.join(
@@ -58,13 +58,30 @@ def _int_keyed(raw) -> dict:
     return out
 
 
+def _record_date(rec: "ObservationRecord") -> Optional[date]:
+    # Same rule as discovery.record_date (copied to avoid a circular import).
+    for raw in (rec.observed_on, (rec.created_at or "")[:10]):
+        if raw:
+            try:
+                return date.fromisoformat(raw[:10])
+            except ValueError:
+                continue
+    return None
+
+
 class ObservationStore:
     def __init__(
-        self, path: Optional[str] = None, retention_days: int = 56
+        self,
+        path: Optional[str] = None,
+        retention_days: int = 56,
+        place_id: Optional[int] = None,
     ) -> None:
         self.path = path or os.environ.get("SEEN_STORE_PATH") or _DEFAULT_PATH
         self.retention_days = retention_days
-        self.is_new_store: bool = not os.path.exists(self.path)
+        self.place_id = place_id
+        # Cold until a file marked "seeded_complete" for this place is loaded.
+        self.is_new_store: bool = True
+        self._seeded: bool = False
         self._records: Dict[int, ObservationRecord] = {}
         self._baselines: Dict[int, dict] = {}
         self._cell_history: Dict[int, Dict[str, dict]] = {}
@@ -74,19 +91,23 @@ class ObservationStore:
 
     # ---- persistence ------------------------------------------------------
     def _load(self) -> None:
-        if self.is_new_store:
+        if not os.path.exists(self.path):
             return
         try:
             with open(self.path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError) as exc:
+            print(f"[store] cannot read {self.path} ({exc}); starting cold", flush=True)
             return
         if not isinstance(data, dict):
             return
-        if "cell_history" not in data:
-            # Pre-discovery store: treat the upgrade as a cold start so the
-            # first cycle seeds cells without streaming the backlog.
-            self.is_new_store = True
+        if not data.get("seeded_complete"):
+            # Pre-discovery store, or a cold cycle that never finished:
+            # discard everything and reseed from scratch.
+            return
+        if self.place_id is not None and data.get("place_id") != self.place_id:
+            print("[store] store is for a different place; starting cold", flush=True)
+            return
         for raw in data.get("records", []):
             try:
                 rec = ObservationRecord(**raw)
@@ -97,12 +118,19 @@ class ObservationStore:
         self._cell_history = _int_keyed(data.get("cell_history"))
         self._alerts = _int_keyed(data.get("alerts"))
         self._new_track = _int_keyed(data.get("new_track"))
-        # Old "cooldowns" data is intentionally ignored (discarded on save).
-        self.prune()
+        self._seeded = True
+        self.is_new_store = False
+        # No pruning here: the first cycle prunes against its window bounds.
+
+    def mark_seeded(self) -> None:
+        """Mark the store as fully seeded; the next save() persists it."""
+        self._seeded = True
 
     def save(self) -> None:
         tmp = f"{self.path}.tmp"
         payload = {
+            "seeded_complete": self._seeded,
+            "place_id": self.place_id,
             "records": [r.to_dict() for r in self._records.values()],
             "baselines": {str(k): v for k, v in self._baselines.items()},
             "cell_history": {str(k): v for k, v in self._cell_history.items()},
@@ -114,13 +142,15 @@ class ObservationStore:
         os.replace(tmp, self.path)
 
     # ---- window management ------------------------------------------------
-    def prune(self) -> None:
-        """Drop records older than retention. Never touches cell history."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=self.retention_days)
+    def prune(self, lookback_start: date) -> None:
+        """Drop records dated before lookback_start. Never touches cell history."""
         keep: Dict[int, ObservationRecord] = {}
         for oid, rec in self._records.items():
-            ts = _parse_iso(rec.window_ts) or _parse_iso(rec.created_at)
-            if ts is None or ts >= cutoff:
+            d = _record_date(rec)
+            if d is None:
+                ts = _parse_iso(rec.window_ts)
+                d = ts.date() if ts is not None else None
+            if d is None or d >= lookback_start:
                 keep[oid] = rec
         self._records = keep
 

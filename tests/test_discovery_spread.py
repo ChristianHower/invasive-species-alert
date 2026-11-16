@@ -109,3 +109,12 @@ def test_guard_does_not_block_real_growth():
     m = spread_metrics(recs, {}, bounds(), 1.0, SP, AR)
     assert (m.observers_current, m.observers_prior) == (3, 1)
     assert m.observer_growth == 3.0
+
+
+def test_flat_observer_count_gives_no_growth_when_effort_dropped():
+    recs = [rec(i, None, None, user=i) for i in range(1, 6)]
+    recs += [rec(10 + i, None, None, on="2026-10-25", user=100 + i) for i in range(5)]
+    m = spread_metrics(recs, {}, bounds(), 0.62, SP, AR)
+    assert (m.observers_current, m.observers_prior) == (5, 5)
+    assert m.observer_growth == 1.0
+    assert not m.shows_spread

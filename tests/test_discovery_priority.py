@@ -99,3 +99,7 @@ def test_should_alert_matrix():
     assert should_alert(alert_a(), {"a", "b"}, last, NOW, 24) is True
     assert should_alert(alert_a(score=3.5), {"a"}, old, NOW, 24) is True
     assert should_alert(alert_a(score=3.0), {"a"}, old, NOW, 24) is False
+
+
+def test_first_arrival_needs_nonzero_all_time():
+    assert run(all_time=0, lookback=0, score=0.0).priority == "WATCH"

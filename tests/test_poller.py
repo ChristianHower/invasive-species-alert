@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -36,8 +36,10 @@ def cand(tid, name, count=3):
 def make_store(tmp_path, warm: bool) -> ObservationStore:
     path = str(tmp_path / "store.json")
     if warm:
-        ObservationStore(path).save()
-    return ObservationStore(path)
+        seed = ObservationStore(path, place_id=31)
+        seed.mark_seeded()
+        seed.save()
+    return ObservationStore(path, place_id=31)
 
 
 def make_poller(tmp_path, client, warm=True):
@@ -208,3 +210,90 @@ def test_failed_cold_cycle_keeps_cold_start(tmp_path):
     assert a.new_cells == 0
     hist = store.get_cell_history(LANTERNFLY)
     assert len(hist) == 2 and all(h["seeded"] for h in hist.values())
+
+
+def test_observation_on_lookback_edge_streamed_once(tmp_path):
+    c = FakeClient()
+    c.candidates = [cand(NEWSP, "Newbug", 1)]
+    c.all_time = {NEWSP: 2}
+    c.lookback = {NEWSP: 2}
+    edge = (NOW.date() - timedelta(days=56)).isoformat()
+    c.observations = [raw_obs(10, NEWSP, 40.0, -83.0, edge)]
+    p, n, _ = make_poller(tmp_path, c)
+    for _ in range(3):
+        run(p.run_cycle())
+    assert [t.observation_id for t in n.sightings] == [10]
+
+
+def test_completed_cold_cycle_marks_store_warm(tmp_path):
+    c = new_species_client()
+    p, _, store = make_poller(tmp_path, c, warm=False)
+    run(p.run_cycle())
+    assert ObservationStore(store.path, place_id=31).is_new_store is False
+
+
+def test_threat_first_tracked_on_warm_store_does_not_spread_alert(tmp_path):
+    c = FakeClient()
+    c.candidates = [cand(LANTERNFLY, "Spotted Lanternfly")]
+    c.all_time = {LANTERNFLY: 200}
+    c.observations = [
+        raw_obs(1, LANTERNFLY, 40.0, -83.0, "2026-11-10"),
+        raw_obs(2, LANTERNFLY, 41.0, -83.0, "2026-11-11"),
+        raw_obs(3, LANTERNFLY, 42.0, -83.0, "2026-11-12"),
+    ]
+    p, n, store = make_poller(tmp_path, c, warm=True)
+    run(p.run_cycle())
+    (a,) = p.assessments
+    assert a.new_cells == 0 and a.priority == "WATCH"
+    assert n.alerts == []
+    assert all(h["seeded"] for h in store.get_cell_history(LANTERNFLY).values())
+
+
+def test_new_track_taxon_on_warm_store_keeps_real_first_seen(tmp_path):
+    c = new_species_client()
+    p, _, store = make_poller(tmp_path, c)
+    run(p.run_cycle())
+    assert not any(h["seeded"] for h in store.get_cell_history(NEWSP).values())
+
+
+def test_unknown_all_time_count_is_dropped_without_alert(tmp_path):
+    c = FakeClient()
+    c.candidates = [cand(NEWSP, "Newbug", 1)]
+    c.observations = [raw_obs(10, NEWSP, 40.0, -83.0, "2026-11-12")]
+    # all_time has no entry: the fake (like the API) reports 0
+    p, n, store = make_poller(tmp_path, c)
+    run(p.run_cycle())
+    assert p.assessments == [] and n.alerts == []
+    assert store.get_baseline(NEWSP) is None
+
+
+class _BadStore:
+    """Wraps a real store; save() fails while `fail` is set."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.fail = True
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def save(self):
+        if self.fail:
+            raise OSError("disk full")
+        self._inner.save()
+
+
+def test_save_oserror_sets_error_and_recovers(tmp_path):
+    c = new_species_client()
+    p, _, store = make_poller(tmp_path, c)
+    bad = _BadStore(store)
+    bad.fail = False
+    p.store = bad
+    run(p.run_cycle())
+    assert p.last_poll_error is None
+    bad.fail = True
+    run(p.run_cycle())  # no new records, so the failure is at the end-of-cycle save
+    assert p.last_poll_error.startswith("OSError")
+    bad.fail = False
+    run(p.run_cycle())
+    assert p.last_poll_error is None

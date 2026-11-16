@@ -160,6 +160,12 @@
         filterNote.textContent = '';
         return;
       }
+      if (data.pending) {
+        threatsEl.innerHTML = '<div class="results-empty">Waiting for the first check\u2026</div>';
+        newEl.textContent = '';
+        filterNote.textContent = '';
+        return;
+      }
       const list = data.assessments || [];
       fillList(threatsEl, list.filter((a) => a.track === 'threat'),
                'No known threats reported nearby.');
