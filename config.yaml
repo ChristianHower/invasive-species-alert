@@ -1,55 +1,59 @@
 # Invasive Species Early Warning — configuration
 # A ranger / conservation group only needs to edit this file.
 
-# How often to poll the iNaturalist API, in seconds.
-# iNaturalist asks for <= 60 requests/minute, and recommends ~1 req/sec.
-# 300s (5 min) is friendly and plenty fast for an early-warning system.
-poll_interval_seconds: 300
-
-# Geographic bounding box to monitor.
-# Default: Pennsylvania, USA (covers the Spotted Lanternfly hot zone).
-#   nelat/nelng = north-east corner, swlat/swlng = south-west corner.
-bounding_box:
-  swlat: 39.7198   # south latitude
-  swlng: -80.5190  # west longitude
-  nelat: 42.5147   # north latitude
-  nelng: -74.6895  # east longitude
+# iNaturalist place to monitor (31 = Ohio). Find ids at
+# https://www.inaturalist.org/places — the number in a place's URL.
+place_id: 31
 
 # Human-readable name for the area (shown in alerts / on the page).
-area_name: "Pennsylvania, USA"
+area_name: "Ohio, USA"
 
-# Target invasive taxa to watch for, by iNaturalist taxon_id.
-# Find IDs at https://www.inaturalist.org (the number in a taxon's URL).
-taxa:
-  - id: 324726
-    name: "Spotted Lanternfly (Lycorma delicatula)"
-  - id: 53547
-    name: "Emerald Ash Borer (Agrilus planipennis)"
-  - id: 57247
-    name: "Spotted Lanternfly host - Tree of Heaven (Ailanthus altissima)"
+# Pre-filled in the page's town / radius filter.
+default_town: "Columbus"
+default_state: "OH"
+default_radius_mi: 50
 
-# How many observations to pull per poll. Newest-first. To detect clusters
-# over a multi-day window we need a reasonable number; 200 is the max the
-# iNaturalist API returns per page and is plenty for a single bbox.
-per_page: 200
+# How often to poll the iNaturalist API, in seconds.
+# iNaturalist asks for <= 60 requests/minute; discovery makes several
+# throttled requests per cycle, so 15 minutes is plenty for early warning.
+poll_interval_seconds: 900
+
+# Known invasive threats (edited separately, next to this file).
+threat_list_path: "threat_list.yaml"
 
 # ---------------------------------------------------------------------------
-# Alerting rules — spatial clustering ("Option B").
-#
-# A single stray sighting is NOT an alert. We raise an alert only when a
-# CLUSTER forms: enough sightings of the same species close together within
-# a recent time window. This is the signal a ranger actually acts on (a new
-# hotspot forming), rather than noise from an already-widespread species.
-#
-# Individual sightings still appear on the page as a low-key activity feed;
-# only a cluster crossing the threshold produces a loud ALERT.
+# Discovery — finds introduced species we were not told to look for.
+# ---------------------------------------------------------------------------
+discovery:
+  recent_window_days: 14          # "current" window for counts & spread
+  spread_lookback_days: 56        # history kept for spread comparison
+  novelty_max_records: 25         # <= this many all-time records => "new" track
+  graduation_quiet_days: 90       # drop a "new" species after this long with no spread
+  baseline_refresh_hours: 24      # how often all-time counts are refreshed
+
+# ---------------------------------------------------------------------------
+# Spread score — how fast a species is expanding. Higher = more alarming.
+# The score combines newly occupied grid cells, growth in distinct observers
+# (adjusted for overall observing effort) and whether a cluster has formed.
+# ---------------------------------------------------------------------------
+spread:
+  cell_km: 10                     # grid cell size used to measure range
+  weight_new_cells: 1.0
+  weight_observer_growth: 2.0
+  weight_cluster: 1.0
+  alert_threshold: 2.0            # score at or above this raises an ALERT
+
+# ---------------------------------------------------------------------------
+# Alerting rules — spatial clustering. Feeds the "has cluster" signal.
+# A single stray sighting is NOT a cluster: enough sightings of the same
+# species close together within the recent window are required.
+# (The time window is discovery.recent_window_days.)
 # ---------------------------------------------------------------------------
 alert_rules:
-  min_occurrences: 3      # X: sightings needed to form a cluster
-  window_days: 7          # Y: only count sightings from the last N days
+  min_occurrences: 3      # sightings needed to form a cluster
   cluster_radius_km: 10   # sightings must fall within this radius of each other
-  cooldown_hours: 24      # after a cluster alerts, stay quiet for this long
-                          # for the same area+species (prevents repeat spam)
+  cooldown_hours: 24      # after an alert, stay quiet for this long
+                          # for the same species (prevents repeat spam)
 
 # ---------------------------------------------------------------------------
 # Optional email notifications (disabled for the MVP; wired up later).

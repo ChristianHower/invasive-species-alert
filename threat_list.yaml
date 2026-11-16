@@ -1,0 +1,12 @@
+# Known invasive threats for this region. Matching is on iNaturalist taxon id
+# OR any ancestor id, so a genus entry covers all its species.
+# Verify ids at https://api.inaturalist.org/v1/taxa/<id>
+- id: 324726
+  name: "Spotted Lanternfly (Lycorma delicatula)"
+  source: "Ohio Dept. of Agriculture quarantine pest (owner to verify)"
+- id: 70057
+  name: "Emerald Ash Borer (Agrilus planipennis)"
+  source: "USDA APHIS regulated pest"
+- id: 57278
+  name: "Tree-of-heaven (Ailanthus altissima)"
+  source: "Ohio Dept. of Agriculture invasive plant list (owner to verify)"

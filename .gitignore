@@ -7,3 +7,4 @@ seen_observations.json.tmp
 observation_store.json
 observation_store.json.tmp
 .DS_Store
+.pytest_cache/
