@@ -303,26 +303,55 @@
         (s.last_poll_error ? ' | ERROR: ' + s.last_poll_error : '');
     }
 
+    // Pull fresh last-check / alert totals from /healthz after each cycle.
+    async function refreshStatus() {
+      try {
+        const h = await (await fetch('/healthz')).json();
+        lastStatus = Object.assign(lastStatus || { area_name: '' }, {
+          last_poll_at: h.last_poll_at, last_poll_error: h.last_poll_error,
+          total_alerts: h.total_alerts, total_sightings: h.total_sightings,
+        });
+        renderStatus();
+      } catch (_) { /* keep the previous status */ }
+    }
+
     es.addEventListener('status', (e) => {
       lastStatus = JSON.parse(e.data);
       renderStatus();
     });
 
-    // The ranked list changed: refetch for the current town/radius.
-    es.addEventListener('assessments', () => { fetchResults(); });
+    // The ranked list changed: refresh status and refetch (debounced, so the
+    // bootstrap replay of recent alerts collapses into one request).
+    es.addEventListener('assessments', (e) => {
+      const d = JSON.parse(e.data);
+      if (lastStatus) {
+        lastStatus.watching = (d.assessments || []).length;
+        renderStatus();
+      }
+      refreshStatus();
+      scheduleFetch();
+    });
 
     es.addEventListener('alert', (e) => {
       const a = JSON.parse(e.data);
-      // Flash the matching row once the refreshed list has rendered.
+      // Always show a visible row, even if the taxon is not in the lists.
+      const div = document.createElement('div');
+      div.className = 'row cluster';
+      div.textContent = '[ALERT] ' + (a.common_name || a.scientific_name) +
+        ' \u2014 ' + (a.reason || '');
+      log.prepend(div);
+      // Flash the matching list row once the refreshed list has rendered.
       setTimeout(() => {
-        const row = document.querySelector('.row[data-taxon="' + a.taxon_id + '"]');
+        const row = document.querySelector(
+          '#threats .row[data-taxon="' + a.taxon_id + '"], ' +
+          '#new-species .row[data-taxon="' + a.taxon_id + '"]');
         if (row) {
           row.classList.remove('flash');
           void row.offsetWidth;
           row.classList.add('flash');
         }
       }, 600);
-      fetchResults();
+      scheduleFetch();
     });
 
     es.addEventListener('sighting', (e) => {

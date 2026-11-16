@@ -83,6 +83,10 @@ class ObservationStore:
             return
         if not isinstance(data, dict):
             return
+        if "cell_history" not in data:
+            # Pre-discovery store: treat the upgrade as a cold start so the
+            # first cycle seeds cells without streaming the backlog.
+            self.is_new_store = True
         for raw in data.get("records", []):
             try:
                 rec = ObservationRecord(**raw)

@@ -76,7 +76,13 @@ def test_loads_old_format_store(tmp_path):
     s = ObservationStore(str(p))
     assert len(s) == 1
     assert s.all_records()[0].user_id == 0
-    assert s.is_new_store is False
+    assert s.is_new_store is True  # no cell_history => upgrade cold start
+
+
+def test_store_saved_by_new_code_is_not_cold(tmp_path):
+    p = str(tmp_path / "s.json")
+    ObservationStore(p).save()
+    assert ObservationStore(p).is_new_store is False
 
 
 def test_add_returns_only_new(tmp_path):
