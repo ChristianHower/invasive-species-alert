@@ -1,10 +1,10 @@
 """In-process smoke test of the web layer.
 
 Exercises the real FastAPI routes without binding a network port:
-  1. GET /              -> the bare-bones HTML page renders
+  1. GET /              -> the HTML page renders
   2. GET /healthz       -> status JSON
-  3. GET /test-alert    -> cluster alert dispatches through the pipeline
-  4. GET /stream        -> SSE stream emits bootstrap status + cluster + sighting
+  3. GET /test-alert    -> alert dispatches through the pipeline
+  4. GET /stream        -> SSE stream emits bootstrap status + assessments + alert + sighting
 """
 import asyncio
 
@@ -23,23 +23,20 @@ def main() -> None:
     m.poller.start = lambda: None          # type: ignore[assignment]
     m.poller.stop = _noop                  # type: ignore[assignment]
 
-    # Seed one recent cluster + one sighting so the SSE bootstrap has content.
-    m.poller.recent_clusters.append(
+    # Seed one recent alert + one sighting so the SSE bootstrap has content.
+    m.poller.recent_alerts.append(
         {
             "taxon_id": 324726,
-            "taxon_name": "Spotted Lanternfly",
-            "observed_species": "Spotted Lanternfly",
-            "count": 3,
-            "window_days": 7,
-            "radius_km": 10,
-            "center_lat": 40.2732,
-            "center_lng": -76.8867,
-            "place_guess": "Harrisburg, PA, US",
-            "first_observed": "2026-10-21",
-            "last_observed": "2026-10-27",
-            "observation_ids": [1, 2, 3],
-            "observation_urls": ["https://www.inaturalist.org/observations/1"],
-            "detected_at": "2026-10-27T20:00:00+00:00",
+            "scientific_name": "Lycorma delicatula",
+            "common_name": "Spotted Lanternfly",
+            "track": "threat",
+            "priority": "ALERT",
+            "reason": "Spreading: 2 new areas",
+            "recent_count": 3,
+            "all_time_count": 10,
+            "spread_score": 3.0,
+            "latest_observation_url": "https://www.inaturalist.org/observations/1",
+            "assessed_at": "2026-10-27T20:00:00+00:00",
         }
     )
     m.poller.recent_sightings.append(
@@ -67,8 +64,8 @@ def main() -> None:
         assert r.status_code == 200, r.status_code
         assert "Invasive Species Early Warning" in r.text
         assert "EventSource('/stream')" in r.text
-        assert "cluster" in r.text and "sighting" in r.text
-        print("PASS  GET /            -> page renders (cluster + sighting styling)")
+        assert 'id="threats"' in r.text and "sighting" in r.text
+        print("PASS  GET /            -> page renders (threat lists + sighting feed)")
 
         # 2. health
         r = client.get("/healthz")
@@ -78,13 +75,13 @@ def main() -> None:
         assert "observations_in_window" in body
         print(f"PASS  GET /healthz     -> {body}")
 
-        # 3. test-alert fires a cluster through the real pipeline
+        # 3. test-alert fires an alert through the real pipeline
         before = m.poller.total_alerts
         r = client.get("/test-alert")
         assert r.status_code == 200, r.status_code
         assert r.json()["dispatched"] is True
         assert m.poller.total_alerts == before + 1
-        print("PASS  GET /test-alert  -> cluster dispatched through pipeline")
+        print("PASS  GET /test-alert  -> alert dispatched through pipeline")
 
         # 4. SSE stream bootstrap — drive the generator directly (deterministic).
         from starlette.requests import Request as StarletteRequest
@@ -109,7 +106,8 @@ def main() -> None:
                 collected += chunk.decode() if isinstance(chunk, bytes) else chunk
                 if (
                     "event: status" in collected
-                    and "event: cluster" in collected
+                    and "event: assessments" in collected
+                    and "event: alert" in collected
                     and "event: sighting" in collected
                 ):
                     break
@@ -118,10 +116,11 @@ def main() -> None:
 
         collected = asyncio.run(read_bootstrap())
         assert "event: status" in collected, collected
-        assert "event: cluster" in collected, collected
+        assert "event: assessments" in collected, collected
+        assert "event: alert" in collected, collected
         assert "event: sighting" in collected, collected
         assert "Spotted Lanternfly" in collected
-        print("PASS  GET /stream      -> status + cluster + sighting events received")
+        print("PASS  GET /stream      -> status + assessments + alert + sighting events received")
 
     print("\nALL SMOKE TESTS PASSED")
 

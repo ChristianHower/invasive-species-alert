@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Invasive Species Early Warning</title>
+  <style>
+    body { font-family: ui-monospace, Menlo, Consolas, monospace;
+           margin: 1.5rem; line-height: 1.4; color: #222; }
+    #status { color: #555; margin-bottom: 1rem; }
+    h1 { margin-bottom: 0.2rem; }
+    h2 { font-size: 1.05rem; margin: 1.2rem 0 0.3rem; }
+    .hint { color: #888; font-size: 0.85rem; margin-bottom: 1rem; }
+
+    /* ---- settings panel ---- */
+    #settings { border: 1px solid #ddd; border-radius: 6px; padding: 0.75rem 1rem;
+                margin-bottom: 1rem; background: #fafafa; }
+    #settings fieldset { border: none; margin: 0; padding: 0 0 0.5rem 0; }
+    #settings label { font-weight: 700; margin-right: 0.4rem; }
+    #settings input { font: inherit; padding: 0.2rem 0.3rem; }
+    .field { display: inline-block; margin: 0.2rem 1rem 0.2rem 0;
+             position: relative; }
+    #town-input { width: 16rem; }
+    #town-results { position: absolute; left: 0; top: 1.9rem; z-index: 10;
+                    background: #fff; border: 1px solid #bbb; border-radius: 4px;
+                    min-width: 16rem; max-height: 14rem; overflow-y: auto;
+                    box-shadow: 0 2px 6px rgba(0,0,0,0.12); display: none; }
+    #town-results div { padding: 0.25rem 0.5rem; cursor: pointer; }
+    #town-results div:hover, #town-results div.active { background: #e8f0fe; }
+    .selected-town { color: #1a5; font-weight: 700; }
+    .filter-note { color: #888; font-size: 0.85rem; margin-top: 0.3rem; }
+    button { font: inherit; padding: 0.2rem 0.6rem; cursor: pointer; }
+
+    /* ---- rows ---- */
+    .row { padding: 0.25rem 0.4rem; border-bottom: 1px solid #eee; }
+    .cluster { background: #fff3f3; border-left: 4px solid #cc2b2b;
+               font-weight: 600; color: #8a1010; }
+    .watch { color: #555; }
+    .sighting { color: #555; }
+    .tag { display: inline-block; min-width: 5.5rem; font-weight: 700; }
+    .cluster .tag { color: #cc2b2b; }
+    .watch .tag, .sighting .tag { color: #999; }
+    .detail { font-weight: 400; color: #666; font-size: 0.85rem;
+              margin-left: 5.5rem; }
+    .detail a { color: #1a5bb8; }
+    .unconfirmed { color: #b36b00; font-weight: 700; }
+    .flash { animation: flash 1.5s ease-out; }
+    @keyframes flash { from { background: #ffd6d6; } to { background: #fff3f3; } }
+    .results-empty { color: #888; font-style: italic; padding: 0.25rem 0.4rem; }
+    .results-error { color: #b00; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Invasive Species Early Warning</h1>
+  <div class="hint">Red rows are ALERTS (a species is spreading). Grey rows are
+     species being watched. The activity feed below shows individual sightings.</div>
+  <div id="status">connecting…</div>
+
+  <div id="settings">
+    <fieldset>
+      <div class="field">
+        <label for="town-input">Location</label>
+        <input id="town-input" type="text" autocomplete="off"
+               placeholder="type a U.S. town, e.g. Columbus, OH"
+               value="Columbus, OH">
+        <div id="town-results"></div>
+      </div>
+      <div class="field">
+        <label for="radius-input">Radius (mi)</label>
+        <input id="radius-input" type="number" min="1" max="500" step="1" value="50">
+      </div>
+      <div class="field">
+        <button id="clear-filters" type="button">Clear filters</button>
+      </div>
+    </fieldset>
+    <div class="filter-note" id="filter-note"></div>
+  </div>
+
+  <h2>Known threats</h2>
+  <div id="threats"></div>
+
+  <h2>New species</h2>
+  <div id="new-species"></div>
+
+  <h2>Live activity feed</h2>
+  <div id="log"></div>
+
+  <script>
+    const log = document.getElementById('log');
+    const status = document.getElementById('status');
+    const townInput = document.getElementById('town-input');
+    const townResults = document.getElementById('town-results');
+    const radiusInput = document.getElementById('radius-input');
+    const filterNote = document.getElementById('filter-note');
+    const clearBtn = document.getElementById('clear-filters');
+    const threatsEl = document.getElementById('threats');
+    const newEl = document.getElementById('new-species');
+
+    const DEFAULT_TOWN = { lat: null, lng: null, label: 'Columbus, OH' };
+    const DEFAULT_RADIUS = 50;
+    // center = {lat, lng, label}; the server resolves the label to coordinates.
+    const filters = { center: Object.assign({}, DEFAULT_TOWN),
+                      radiusMiles: DEFAULT_RADIUS };
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // --- results rendering ------------------------------------------------
+    function safeUrl(u) {
+      return /^https?:\/\//i.test(u || '') ? u : '';
+    }
+
+    function renderReason(reason) {
+      const text = String(reason || '');
+      const cls = /UNCONFIRMED ID/i.test(text) ? ' class="unconfirmed"' : '';
+      return '<span' + cls + '>' + escapeHtml(text) + '</span>';
+    }
+
+    function renderRow(a) {
+      const alert = a.priority === 'ALERT';
+      const name = a.common_name || a.scientific_name;
+      const link = safeUrl(a.latest_observation_url);
+      const div = document.createElement('div');
+      div.className = 'row ' + (alert ? 'cluster' : 'watch');
+      div.dataset.taxon = a.taxon_id;
+      div.innerHTML =
+        '<span class="tag">' + (alert ? '[ALERT]' : '[watch]') + '</span> ' +
+        escapeHtml(name) + ' &mdash; ' + renderReason(a.reason) +
+        '<div class="detail">score ' + Number(a.spread_score).toFixed(1) +
+        ' &middot; ' + a.recent_count + ' recent (' +
+        (a.nearby_count == null ? 0 : a.nearby_count) + ' near you) / ' +
+        a.all_time_count + ' all-time &middot; ' +
+        a.confirmed_count + ' confirmed / ' + a.unconfirmed_count +
+        ' unconfirmed' +
+        (link ? ' &middot; <a href="' + escapeHtml(link) +
+                '" target="_blank" rel="noopener">latest observation</a>' : '') +
+        '</div>';
+      return div;
+    }
+
+    function fillList(el, items, emptyText) {
+      el.textContent = '';
+      if (!items.length) {
+        const d = document.createElement('div');
+        d.className = 'results-empty';
+        d.textContent = emptyText;
+        el.appendChild(d);
+        return;
+      }
+      items.forEach((a) => el.appendChild(renderRow(a)));
+    }
+
+    function renderResults(data, ok) {
+      if (!ok || data.error) {
+        const msg = escapeHtml(data.error || 'Search failed.');
+        threatsEl.innerHTML = '<div class="results-error">' + msg + '</div>';
+        newEl.textContent = '';
+        filterNote.textContent = '';
+        return;
+      }
+      const list = data.assessments || [];
+      fillList(threatsEl, list.filter((a) => a.track === 'threat'),
+               'No known threats reported nearby.');
+      fillList(newEl, list.filter((a) => a.track !== 'threat'),
+               'No new species reported nearby.');
+      const c = data.counts || { threat: 0, new: 0, alert: 0 };
+      const where = data.center
+        ? data.center.city + ', ' + data.center.state : 'the default area';
+      filterNote.textContent = c.threat + ' known threat' +
+        (c.threat === 1 ? '' : 's') + ', ' + c.new + ' new species, ' +
+        c.alert + ' alerting within ' + data.radius_mi + ' mi of ' + where + '.';
+    }
+
+    async function fetchResults() {
+      const params = new URLSearchParams();
+      const label = filters.center ? filters.center.label : townInput.value.trim();
+      if (label) {
+        const bits = label.split(',');
+        params.set('town', bits[0].trim());
+        if (bits[1]) params.set('state', bits[1].trim());
+      }
+      params.set('radius_mi', String(filters.radiusMiles || DEFAULT_RADIUS));
+      try {
+        const resp = await fetch('/api/results?' + params.toString());
+        const data = await resp.json();
+        renderResults(data, resp.ok);
+      } catch (err) {
+        threatsEl.innerHTML = '<div class="results-error">Search failed: ' +
+          escapeHtml(err.message) + '</div>';
+      }
+    }
+
+    let searchTimer = null;
+    function scheduleFetch() {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(fetchResults, 300);
+    }
+
+    // --- town autocomplete ----------------------------------------------
+    let acTimer = null;
+    let acActive = -1;
+    let acList = [];
+
+    townInput.addEventListener('input', () => {
+      const q = townInput.value.trim();
+      filters.center = null;             // typing invalidates a prior pick
+      townInput.classList.remove('selected-town');
+      clearTimeout(acTimer);
+      if (q.length < 2) { hideResults(); return; }
+      acTimer = setTimeout(() => fetchTowns(q), 150);
+    });
+
+    async function fetchTowns(q) {
+      try {
+        const resp = await fetch('/api/towns?q=' + encodeURIComponent(q));
+        if (!resp.ok) return;
+        acList = await resp.json();
+        showResults(acList);
+      } catch (_) { /* ignore transient fetch errors */ }
+    }
+
+    function showResults(list) {
+      townResults.textContent = '';
+      acActive = -1;
+      if (!list.length) { hideResults(); return; }
+      list.forEach((t) => {
+        const d = document.createElement('div');
+        d.textContent = t.city + ', ' + t.state;
+        d.addEventListener('mousedown', (e) => {
+          e.preventDefault();      // keep focus; fire before blur
+          pickTown(t);
+        });
+        townResults.appendChild(d);
+      });
+      townResults.style.display = 'block';
+    }
+
+    function hideResults() { townResults.style.display = 'none'; }
+
+    function pickTown(t) {
+      filters.center = { lat: t.lat, lng: t.lng, label: t.city + ', ' + t.state };
+      townInput.value = t.city + ', ' + t.state;
+      townInput.classList.add('selected-town');
+      hideResults();
+      scheduleFetch();
+    }
+
+    townInput.addEventListener('keydown', (e) => {
+      const rows = townResults.children;
+      if (townResults.style.display !== 'block' || !rows.length) return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        acActive = Math.min(acActive + 1, rows.length - 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        acActive = Math.max(acActive - 1, 0);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (acActive >= 0 && acList[acActive]) pickTown(acList[acActive]);
+        return;
+      } else if (e.key === 'Escape') {
+        hideResults();
+        return;
+      } else {
+        return;
+      }
+      for (let i = 0; i < rows.length; i++)
+        rows[i].classList.toggle('active', i === acActive);
+    });
+
+    townInput.addEventListener('blur', () => setTimeout(hideResults, 120));
+
+    radiusInput.addEventListener('input', () => {
+      const v = parseFloat(radiusInput.value);
+      filters.radiusMiles = (isNaN(v) || v <= 0) ? DEFAULT_RADIUS : v;
+      scheduleFetch();
+    });
+
+    clearBtn.addEventListener('click', () => {
+      filters.center = Object.assign({}, DEFAULT_TOWN);
+      filters.radiusMiles = DEFAULT_RADIUS;
+      townInput.value = DEFAULT_TOWN.label;
+      townInput.classList.remove('selected-town');
+      radiusInput.value = String(DEFAULT_RADIUS);
+      hideResults();
+      scheduleFetch();
+    });
+
+    // --- live stream ------------------------------------------------------
+    const es = new EventSource('/stream');
+    let lastStatus = null;
+
+    function renderStatus() {
+      if (!lastStatus) return;
+      const s = lastStatus;
+      status.textContent =
+        'Watching ' + s.area_name +
+        ' | last check: ' + (s.last_poll_at || 'pending') +
+        ' | alerts: ' + s.total_alerts +
+        ' | watching: ' + s.watching + ' species' +
+        (s.last_poll_error ? ' | ERROR: ' + s.last_poll_error : '');
+    }
+
+    es.addEventListener('status', (e) => {
+      lastStatus = JSON.parse(e.data);
+      renderStatus();
+    });
+
+    // The ranked list changed: refetch for the current town/radius.
+    es.addEventListener('assessments', () => { fetchResults(); });
+
+    es.addEventListener('alert', (e) => {
+      const a = JSON.parse(e.data);
+      // Flash the matching row once the refreshed list has rendered.
+      setTimeout(() => {
+        const row = document.querySelector('.row[data-taxon="' + a.taxon_id + '"]');
+        if (row) {
+          row.classList.remove('flash');
+          void row.offsetWidth;
+          row.classList.add('flash');
+        }
+      }, 600);
+      fetchResults();
+    });
+
+    es.addEventListener('sighting', (e) => {
+      const t = JSON.parse(e.data);
+      const loc = t.place_guess ||
+        ((t.latitude != null && t.longitude != null)
+          ? (t.latitude.toFixed(4) + ', ' + t.longitude.toFixed(4))
+          : 'unknown location');
+      const div = document.createElement('div');
+      div.className = 'row sighting';
+      div.textContent = '[sighting] ' + (t.observed_on || '') + ' ' +
+        t.observed_species + ' @ ' + loc + '  ' + t.url;
+      log.prepend(div);
+    });
+
+    es.onerror = () => { status.textContent = 'disconnected — retrying…'; };
+
+    fetchResults();
+  </script>
+</body>
+</html>
