@@ -1,25 +1,43 @@
-"""Background polling loop.
+"""Background polling loop: the introduced-species discovery cycle.
 
-Each cycle:
-  1. Fetch recent observations (within the alert window) from iNaturalist.
-  2. Add genuinely new ones to the rolling window store and stream them to
-     the page as low-key "sighting" events (activity feed).
-  3. Run spatial clustering over everything in the window.
-  4. For each cluster that crosses the threshold and is not in cooldown,
-     fire a loud "cluster" ALERT and start its cooldown.
+Each cycle (see the design spec, section 6.2):
+  1. Fetch introduced species with recent observations in the region.
+  2. Refresh stale all-time baselines.
+  3. Classify candidates onto the threat / new tracks.
+  4. Fetch all-time and lookback counts for new-track taxa, then their
+     observations; stream genuinely new sightings (not on a cold start).
+  5. Measure overall observation effort (current vs prior window).
+  6. Record grid cells and compute spread metrics per tracked taxon.
+  7. Update new-track membership, decide priorities and rank.
+  8. Dispatch alerts that pass the re-alert rules; broadcast assessments.
 """
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
-from typing import List
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Dict, List, Optional, Set
 
-from .clustering import cluster_cooldown_key, find_clusters
 from .config import Config
-from .inaturalist import fetch_recent_observations
-from .models import ClusterAlert, Threat
+from .discovery import (
+    WindowBounds,
+    cells_by_first_seen,
+    classify,
+    decide,
+    effort_ratio,
+    rank,
+    should_alert,
+    spread_metrics,
+    update_new_track,
+    window_bounds,
+)
+from .models import SpeciesAssessment, Threat
 from .notifiers import Notifier
 from .state import ObservationStore
+from .threats import ThreatIndex, validate_threat_list
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class Poller:
@@ -28,39 +46,51 @@ class Poller:
         cfg: Config,
         store: ObservationStore,
         notifiers: List[Notifier],
+        client,
+        threats: ThreatIndex,
+        now_fn: Callable[[], datetime] = _utcnow,
     ) -> None:
         self.cfg = cfg
         self.store = store
         self.notifiers = notifiers
-        self._task: asyncio.Task | None = None
-        self._stop = asyncio.Event()
+        self.client = client
+        self.threats = threats
+        self.now_fn = now_fn
+        self._task: Optional[asyncio.Task] = None
+        self._stop: Optional[asyncio.Event] = None  # created inside the running loop
+        self._first_cycle = True
 
         # Lightweight status, surfaced on the web page for reassurance.
-        self.last_poll_at: str | None = None
-        self.last_poll_error: str | None = None
-        self.total_alerts: int = 0          # cluster alerts fired
-        self.total_sightings: int = 0       # individual sightings streamed
+        self.last_poll_at: Optional[str] = None
+        self.last_poll_error: Optional[str] = None
+        self.total_alerts: int = 0
+        self.total_sightings: int = 0
         self.recent_sightings: List[dict] = []
-        self.recent_clusters: List[dict] = []
+        self.recent_alerts: List[dict] = []
+        self.assessments: List[SpeciesAssessment] = []
+        self.bounds: Optional[WindowBounds] = None
 
     def start(self) -> None:
         if self._task is None:
+            self._stop = asyncio.Event()
             self._task = asyncio.create_task(self._run(), name="inat-poller")
 
     async def stop(self) -> None:
-        self._stop.set()
+        if self._stop is not None:
+            self._stop.set()
         if self._task:
             await self._task
             self._task = None
 
     async def _run(self) -> None:
-        # On first run, seed the window WITHOUT streaming the whole backlog as
-        # new sightings. Clustering still runs so a pre-existing hotspot can
-        # alert immediately on startup.
-        first_run = len(self.store) == 0
+        if self._stop is None:
+            self._stop = asyncio.Event()
+        try:
+            await validate_threat_list(self.threats, self.client.fetch_taxon)
+        except Exception as exc:  # validation must never block polling
+            print(f"[poller] threat list validation failed: {exc}", flush=True)
         while not self._stop.is_set():
-            await self._poll_once(stream_sightings=not first_run)
-            first_run = False
+            await self.run_cycle()
             try:
                 await asyncio.wait_for(
                     self._stop.wait(), timeout=self.cfg.poll_interval_seconds
@@ -68,72 +98,172 @@ class Poller:
             except asyncio.TimeoutError:
                 pass  # normal: interval elapsed, poll again
 
-    async def _poll_once(self, stream_sightings: bool) -> None:
-        self.last_poll_at = datetime.now(timezone.utc).isoformat()
+    # ---- one cycle --------------------------------------------------------
+    async def run_cycle(self) -> None:
+        now = self.now_fn()
+        self.last_poll_at = now.isoformat()
+        cold = self.store.is_new_store and self._first_cycle
+        self._first_cycle = False
         try:
-            threats, records = await fetch_recent_observations(self.cfg)
-            self.last_poll_error = None
+            result = await self._assess(now, cold)
         except Exception as exc:  # network / API hiccup shouldn't kill the loop
             self.last_poll_error = f"{type(exc).__name__}: {exc}"
-            print(f"[poller] fetch error: {self.last_poll_error}", flush=True)
+            print(f"[poller] cycle error: {self.last_poll_error}", flush=True)
             return
+        self.last_poll_error = None
+        ranked, cells_by_taxon, sightings = result
+        self.assessments = ranked
 
-        # Which observations are new (not already in the window store)?
-        new_threats = [t for t in threats if not self.store.is_seen(t.observation_id)]
-        new_threats.reverse()  # oldest-first for chronological streaming
+        for threat in sightings:
+            await self._stream_sighting(threat)
 
-        added = self.store.add(records)
+        for a in ranked:
+            cells = cells_by_taxon[a.taxon_id]
+            last = self.store.get_last_alert(a.taxon_id)
+            if should_alert(a, cells, last, now, self.cfg.alert_rules.cooldown_hours):
+                merged = cells | set(last["cells"] if last else [])
+                self.store.set_last_alert(
+                    a.taxon_id, now.isoformat(), a.spread_score, sorted(merged)
+                )
+                await self._dispatch_alert(a)
 
-        if stream_sightings:
-            for threat in new_threats:
-                await self._stream_sighting(threat)
-        else:
-            print(
-                f"[poller] seeded {added} observations into the "
-                f"{self.cfg.alert_rules.window_days}-day window "
-                f"(no sighting spam on first run)",
-                flush=True,
+        for notifier in self.notifiers:
+            try:
+                await notifier.notify_assessments(ranked)
+            except Exception as exc:
+                self._notifier_failed(notifier, "assessments", exc)
+
+        self.store.prune()
+        self.store.save()
+
+    async def _assess(self, now: datetime, cold: bool):
+        cfg = self.cfg
+        store = self.store
+        client = self.client
+        now_iso = now.isoformat()
+        region = {"place_id": cfg.place_id}
+        bounds = window_bounds(now.date(), cfg.discovery)
+        self.bounds = bounds
+        lookback_iso = bounds.lookback_start.isoformat()
+
+        # Stage 1: introduced species seen recently in the region.
+        candidates = await client.fetch_introduced_species_counts(
+            region, bounds.current_start.isoformat()
+        )
+
+        # Stage 2: refresh stale / missing all-time baselines.
+        max_age = timedelta(hours=cfg.discovery.baseline_refresh_hours)
+        stale: List[int] = []
+        for c in candidates:
+            b = store.get_baseline(c.taxon_id)
+            if b is None or now - datetime.fromisoformat(b["fetched_at"]) > max_age:
+                stale.append(c.taxon_id)
+        if stale:
+            counts = await client.fetch_counts_for_taxa(region, stale)
+            for tid, n in counts.items():
+                store.set_baseline(tid, n, now_iso)
+        all_time: Dict[int, int] = {
+            c.taxon_id: store.get_baseline(c.taxon_id)["all_time_count"]
+            for c in candidates
+            if store.get_baseline(c.taxon_id) is not None
+        }
+
+        # Stage 3: classify onto threat / new tracks.
+        classified = classify(
+            candidates, all_time, self.threats, store.new_track, cfg.discovery
+        )
+        track_by_taxon = {c.candidate.taxon_id: c.track for c in classified}
+
+        # Stage 3b: new-track taxa get fresh all-time and lookback counts.
+        new_ids = [c.candidate.taxon_id for c in classified if c.track == "new"]
+        if new_ids:
+            fresh_all = await client.fetch_counts_for_taxa(region, new_ids)
+            fresh_look = await client.fetch_counts_for_taxa(
+                region, new_ids, d1=lookback_iso
+            )
+            for tid in new_ids:
+                store.set_baseline(tid, fresh_all[tid], now_iso, fresh_look[tid])
+                all_time[tid] = fresh_all[tid]
+
+        # Stage 4: observations for every tracked taxon.
+        tracked = [c.candidate.taxon_id for c in classified]
+        sightings: List[Threat] = []
+        if tracked:
+            threats, records = await client.fetch_observations_for_taxa(
+                region, tracked, lookback_iso
+            )
+            threat_by_id = {t.observation_id: t for t in threats}
+            for rec in store.add(records):
+                t = threat_by_id.get(rec.observation_id)
+                if t is not None:
+                    t.track = track_by_taxon.get(rec.taxon_id, "")
+                    if not cold:
+                        sightings.append(t)
+
+        # Stage 5: overall observation effort.
+        current_total = await client.fetch_total_observations(
+            region, bounds.current_start.isoformat(), bounds.today.isoformat()
+        )
+        prior_total = await client.fetch_total_observations(
+            region,
+            bounds.prior_start.isoformat(),
+            (bounds.current_start - timedelta(days=1)).isoformat(),
+        )
+        effort = effort_ratio(current_total, prior_total)
+
+        # Stage 6: cells and spread metrics.
+        metrics = {}
+        for tid in tracked:
+            recs = store.records_for_taxon(tid)
+            store.record_cells(
+                tid, cells_by_first_seen(recs, cfg.spread.cell_km), seeded=cold
+            )
+            metrics[tid] = spread_metrics(
+                recs, store.get_cell_history(tid), bounds, effort,
+                cfg.spread, cfg.alert_rules,
             )
 
-        # Clustering runs every poll, including the seeding run.
-        await self._detect_and_alert()
+        # Stage 7: new-track bookkeeping, decisions, ranking.
+        store.new_track = update_new_track(
+            store.new_track, classified,
+            {tid: m.shows_spread for tid, m in metrics.items()},
+            all_time, now, cfg.discovery,
+        )
+        assessments = []
+        cells_by_taxon: Dict[int, Set[str]] = {}
+        for c in classified:
+            tid = c.candidate.taxon_id
+            baseline = store.get_baseline(tid) or {}
+            assessments.append(decide(
+                c, metrics[tid], all_time[tid], baseline.get("lookback_count"),
+                cfg.area_name, now_iso, cfg.spread,
+            ))
+            cells_by_taxon[tid] = set(metrics[tid].cells_current)
+        return rank(assessments), cells_by_taxon, sightings
 
-    async def _stream_sighting(self, threat: Threat) -> None:
+    # ---- notification fan-out --------------------------------------------
+    def _notifier_failed(self, notifier, what: str, exc: Exception) -> None:
+        print(
+            f"[poller] notifier {type(notifier).__name__} {what} failed: {exc}",
+            flush=True,
+        )
+
+    async def _stream_sighting(self, t: Threat) -> None:
         self.total_sightings += 1
-        self.recent_sightings.append(threat.to_dict())
+        self.recent_sightings.append(t.to_dict())
         self.recent_sightings = self.recent_sightings[-50:]
         for notifier in self.notifiers:
             try:
-                await notifier.notify_sighting(threat)
+                await notifier.notify_sighting(t)
             except Exception as exc:
-                print(
-                    f"[poller] notifier {type(notifier).__name__} "
-                    f"sighting failed: {exc}",
-                    flush=True,
-                )
+                self._notifier_failed(notifier, "sighting", exc)
 
-    async def _detect_and_alert(self) -> None:
-        records = self.store.records_in_window()
-        clusters = find_clusters(
-            records, self.cfg.alert_rules, self.cfg.taxon_name
-        )
-        for cluster in clusters:
-            key = cluster_cooldown_key(cluster, self.cfg.alert_rules.cluster_radius_km)
-            if self.store.in_cooldown(key):
-                continue
-            self.store.set_cooldown(key, self.cfg.alert_rules.cooldown_hours)
-            await self._dispatch_cluster(cluster)
-
-    async def _dispatch_cluster(self, cluster: ClusterAlert) -> None:
+    async def _dispatch_alert(self, a: SpeciesAssessment) -> None:
         self.total_alerts += 1
-        self.recent_clusters.append(cluster.to_dict())
-        self.recent_clusters = self.recent_clusters[-50:]
+        self.recent_alerts.append(a.to_dict())
+        self.recent_alerts = self.recent_alerts[-50:]
         for notifier in self.notifiers:
             try:
-                await notifier.notify_cluster(cluster)
+                await notifier.notify_alert(a)
             except Exception as exc:
-                print(
-                    f"[poller] notifier {type(notifier).__name__} "
-                    f"cluster failed: {exc}",
-                    flush=True,
-                )
+                self._notifier_failed(notifier, "alert", exc)
