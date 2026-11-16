@@ -1,8 +1,11 @@
 # Introduced-Species Discovery & Spread Ranking — Design
 
 Date: 2026-11-16
-Status: Draft, awaiting approval
-Branch: `feature/location-time-clustering-settings`
+Status: Approved 2026-11-16
+Branch: **`feature/introduced-species-discovery`** (new). It's branched from
+`feature/location-time-clustering-settings` because it builds on that branch's
+town/radius settings work. All implementation commits go here, and it is pushed
+as its own branch, not onto the settings branch or `main`.
 
 ## 1. Intent
 
