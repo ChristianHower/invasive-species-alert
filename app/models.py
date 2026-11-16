@@ -23,6 +23,8 @@ class Threat:
     created_at: str          # when it was logged to iNaturalist
     observer: str            # observer login/name
     url: str                 # link to the observation page
+    quality_grade: str = ""
+    track: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -75,3 +77,34 @@ class ClusterAlert:
             f"(first {self.first_observed or '?'}, latest {self.last_observed or '?'}). "
             f"Map: https://www.google.com/maps?q={self.center_lat:.5f},{self.center_lng:.5f}"
         )
+
+
+@dataclass
+class SpeciesAssessment:
+    """Per-species verdict produced by the discovery/spread pipeline."""
+
+    taxon_id: int
+    scientific_name: str
+    common_name: str
+    track: str                 # "threat" | "new"
+    priority: str              # "ALERT" | "WATCH"
+    reason: str                # human-readable explanation
+    recent_count: int          # observations in current window
+    all_time_count: int        # all-time observations in the place
+    new_cells: int
+    cells_current: int
+    observers_current: int
+    observers_prior: int
+    observer_growth: float
+    has_cluster: bool
+    spread_score: float
+    confirmed_count: int       # research-grade obs in current window
+    unconfirmed_count: int     # needs_id + casual in current window
+    threat_source: str         # threat-list "source" text, "" for new track
+    latest_observation_url: str
+    center_lat: Optional[float]  # centroid of current-window sightings
+    center_lng: Optional[float]
+    assessed_at: str           # ISO timestamp
+
+    def to_dict(self) -> dict:
+        return asdict(self)

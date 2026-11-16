@@ -31,17 +31,16 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
-def _cluster_key(taxon_id: int, lat: float, lng: float, radius_km: float) -> str:
-    """Coarse grid-cell key for cooldown bookkeeping.
+def cell_key(lat: float, lng: float, cell_km: float) -> str:
+    """Snap a point to a square grid cell of roughly ``cell_km`` and name it."""
+    # ~111 km per degree of latitude; size the cell to cell_km.
+    cell_deg = max(cell_km / 111.0, 0.01)
+    return f"{round(lat / cell_deg)}:{round(lng / cell_deg)}"
 
-    Snap the cluster centroid to a grid roughly the size of the cluster radius
-    so repeat alerts for "the same area + species" can be suppressed.
-    """
-    # ~111 km per degree of latitude; size the cell to the radius.
-    cell_deg = max(radius_km / 111.0, 0.01)
-    gi = round(lat / cell_deg)
-    gj = round(lng / cell_deg)
-    return f"{taxon_id}:{gi}:{gj}"
+
+def _cluster_key(taxon_id: int, lat: float, lng: float, radius_km: float) -> str:
+    """Coarse grid-cell key for cooldown bookkeeping (species + area)."""
+    return f"{taxon_id}:{cell_key(lat, lng, radius_km)}"
 
 
 def find_clusters(
