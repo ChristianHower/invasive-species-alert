@@ -58,6 +58,10 @@ score = weight_new_cells    * (cells occupied now that were not occupied before)
 - Cells are `cell_km` squares; "new" means not seen in the lookback history.
 - `observer_growth` is distinct observers in the current window over the prior
   window, adjusted for overall observing effort in the region.
+- Observer growth only counts when there are at least
+  `min_observers_for_growth` (3) distinct observers in the current window;
+  below that it is treated as 1.0 (no signal), which keeps low-activity noise
+  from scoring.
 - A cluster is `min_occurrences` sightings within `cluster_radius_km` inside the
   recent window.
 
@@ -78,6 +82,7 @@ a **first arrival**; otherwise it is **WATCH**.
 | `spread.weight_observer_growth`| Weight of observer growth                           | 2.0     |
 | `spread.weight_cluster`        | Weight of the cluster signal                        | 1.0     |
 | `spread.alert_threshold`       | Score that raises an ALERT                          | 2.0     |
+| `spread.min_observers_for_growth` | Min current observers for growth to count        | 3       |
 | `alert_rules.min_occurrences`  | Sightings needed to form a cluster                  | 3       |
 | `alert_rules.cluster_radius_km`| Cluster radius                                      | 10      |
 | `alert_rules.cooldown_hours`   | Quiet period before re-alerting a species           | 24      |

@@ -93,3 +93,19 @@ def test_confirmed_counts_and_center():
     assert (m.confirmed_count, m.unconfirmed_count, m.recent_count) == (1, 2, 3)
     assert (m.center_lat, m.center_lng) == (41.0, -82.0)
     assert m.latest_observation_id == 3
+
+
+def test_few_observers_give_no_growth_signal():
+    recs = [rec(1, None, None, user=1)]
+    m = spread_metrics(recs, {}, bounds(), 0.62, SP, AR)
+    assert m.observer_growth == 1.0
+    assert m.spread_score == 0.0
+    assert not m.shows_spread
+
+
+def test_guard_does_not_block_real_growth():
+    recs = [rec(i, None, None, user=i) for i in range(1, 4)]
+    recs.append(rec(10, None, None, on="2026-10-25", user=100))
+    m = spread_metrics(recs, {}, bounds(), 1.0, SP, AR)
+    assert (m.observers_current, m.observers_prior) == (3, 1)
+    assert m.observer_growth == 3.0

@@ -14,6 +14,7 @@ def test_defaults(write_config):
     assert cfg.discovery.novelty_max_records == 25
     assert cfg.discovery.graduation_quiet_days == 90
     assert cfg.spread.alert_threshold == 2.0
+    assert cfg.spread.min_observers_for_growth == 3
     assert cfg.alert_rules.window_days == 14
     assert (cfg.default_town, cfg.default_state, cfg.default_radius_mi) == ("Columbus", "OH", 50.0)
 

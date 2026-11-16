@@ -47,6 +47,7 @@ class Spread:
     weight_observer_growth: float = 2.0
     weight_cluster: float = 1.0
     alert_threshold: float = 2.0
+    min_observers_for_growth: int = 3
 
 
 @dataclass
@@ -138,6 +139,7 @@ def load_config(path: Optional[str] = None) -> Config:
         weight_observer_growth=float(spread_raw.get("weight_observer_growth", 2.0)),
         weight_cluster=float(spread_raw.get("weight_cluster", 1.0)),
         alert_threshold=float(spread_raw.get("alert_threshold", 2.0)),
+        min_observers_for_growth=int(spread_raw.get("min_observers_for_growth", 3)),
     )
 
     alert_rules = AlertRules(

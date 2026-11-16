@@ -172,7 +172,10 @@ def spread_metrics(
 
     obs_cur = len({r.user_id for r in current if r.user_id})
     obs_prior = len({r.user_id for r in prior if r.user_id})
-    growth = (obs_cur / max(obs_prior, 1)) / max(effort, 0.1)
+    if obs_cur >= spread.min_observers_for_growth:
+        growth = (obs_cur / max(obs_prior, 1)) / max(effort, 0.1)
+    else:
+        growth = 1.0  # too few observers for growth to be a signal
 
     has_cluster = bool(
         cluster_records(

@@ -42,6 +42,7 @@ spread:
   weight_observer_growth: 2.0
   weight_cluster: 1.0
   alert_threshold: 2.0            # score at or above this raises an ALERT
+  min_observers_for_growth: 3     # fewer current observers than this => no growth signal
 
 # ---------------------------------------------------------------------------
 # Alerting rules — spatial clustering. Feeds the "has cluster" signal.
