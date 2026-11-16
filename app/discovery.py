@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Set
 from app.clustering import cell_key, cluster_records
 from app.config import AlertRules, Discovery, Spread
 from app.inaturalist import SpeciesCount
+from app.models import SpeciesAssessment
 from app.state import ObservationRecord
 from app.threats import ThreatEntry, ThreatIndex
 
@@ -203,3 +204,95 @@ def spread_metrics(
         center_lng=sum(r.longitude for r in geo) / len(geo) if geo else None,
         latest_observation_id=max((r.observation_id for r in current), default=None),
     )
+
+
+def _reason(m: SpreadMetrics, first_arrival: bool, area_name: str) -> str:
+    parts: List[str] = []
+    if first_arrival:
+        parts.append(f"first record in {area_name}")
+    n = len(m.new_cells)
+    if n >= 1:
+        parts.append(f"spread into {n} new area" + ("" if n == 1 else "s"))
+    if m.observer_growth > 1:
+        parts.append(f"observers up {m.observer_growth:.1f}x")
+    if m.has_cluster:
+        parts.append("clustered sightings")
+    if not parts:
+        reason = "No recent spread"
+    else:
+        text = "; ".join(parts)
+        reason = text[0].upper() + text[1:]
+    if m.confirmed_count == 0 and m.recent_count > 0:
+        reason += " (UNCONFIRMED ID)"
+    return reason
+
+
+def decide(
+    c: Classified,
+    m: SpreadMetrics,
+    all_time_count: int,
+    lookback_count: Optional[int],
+    area_name: str,
+    now_iso: str,
+    spread: Spread,
+) -> SpeciesAssessment:
+    first_arrival = (
+        c.track == "new"
+        and lookback_count is not None
+        and all_time_count <= lookback_count
+    )
+    is_alert = first_arrival or m.spread_score >= spread.alert_threshold
+    cand = c.candidate
+    return SpeciesAssessment(
+        taxon_id=cand.taxon_id,
+        scientific_name=cand.scientific_name,
+        common_name=cand.common_name,
+        track=c.track,
+        priority="ALERT" if is_alert else "WATCH",
+        reason=_reason(m, first_arrival, area_name),
+        recent_count=m.recent_count,
+        all_time_count=all_time_count,
+        new_cells=len(m.new_cells),
+        cells_current=len(m.cells_current),
+        observers_current=m.observers_current,
+        observers_prior=m.observers_prior,
+        observer_growth=m.observer_growth,
+        has_cluster=m.has_cluster,
+        spread_score=m.spread_score,
+        confirmed_count=m.confirmed_count,
+        unconfirmed_count=m.unconfirmed_count,
+        threat_source=c.threat.source if c.threat else "",
+        latest_observation_url=(
+            f"https://www.inaturalist.org/observations/{m.latest_observation_id}"
+            if m.latest_observation_id is not None else ""
+        ),
+        center_lat=m.center_lat,
+        center_lng=m.center_lng,
+        assessed_at=now_iso,
+    )
+
+
+def rank(assessments: List[SpeciesAssessment]) -> List[SpeciesAssessment]:
+    return sorted(
+        assessments,
+        key=lambda a: (a.priority != "ALERT", -a.spread_score, -a.recent_count),
+    )
+
+
+def should_alert(
+    a: SpeciesAssessment,
+    cells_current: Set[str],
+    last_alert: Optional[dict],
+    now: datetime,
+    cooldown_hours: float,
+) -> bool:
+    if a.priority != "ALERT":
+        return False
+    if last_alert is None:
+        return True
+    if cells_current - set(last_alert["cells"]):
+        return True
+    at = datetime.fromisoformat(last_alert["at"].replace("Z", "+00:00"))
+    if now - at >= timedelta(hours=cooldown_hours) and a.spread_score > last_alert["score"]:
+        return True
+    return False
