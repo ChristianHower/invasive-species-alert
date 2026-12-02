@@ -105,7 +105,7 @@ def all_towns() -> List[Town]:
     return _load_towns()
 
 
-def search_towns(query: str, limit: int = 10) -> List[Town]:
+def search_towns(query: str, limit: int = 10, state: Optional[str] = None) -> List[Town]:
     """Return up to ``limit`` towns matching ``query`` for autocomplete.
 
     Matching rules, in priority order:
@@ -114,13 +114,17 @@ def search_towns(query: str, limit: int = 10) -> List[Town]:
       2. Plain query — match towns whose city name starts with the query
          first (prefix), then towns that merely contain it.
 
-    Results are deduplicated and capped at ``limit``.
+    Results are deduplicated and capped at ``limit``. If ``state`` (a
+    two-letter code) is given, only towns in that state are considered.
     """
     q = (query or "").strip().lower()
     if len(q) < 2:
         return []
 
     towns = _load_towns()
+    if state:
+        st = state.strip().lower()
+        towns = [t for t in towns if t["state"].lower() == st]
 
     # "City, ST" style query.
     if "," in q:

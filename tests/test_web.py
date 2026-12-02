@@ -82,16 +82,35 @@ def test_results_default_columbus(web):
 
 
 def test_results_unknown_town_404(web):
-    r = web.get("/api/results", params={"town": "Nowhereville", "state": "ZZ"})
+    r = web.get("/api/results", params={"town": "Nowhereville", "state": "OH"})
     assert r.status_code == 404
-    assert r.json()["error"] == "Unknown town: 'Nowhereville'"
+    assert r.json()["error"] == "Unknown Ohio city: 'Nowhereville'"
 
 
-def test_results_outside_area(web):
-    r = web.get("/api/results", params={"town": "Denver", "state": "CO"})
+def test_results_reject_non_ohio_state(web):
+    for state in ("CO", "ZZ", "GA"):
+        r = web.get("/api/results", params={"town": "Columbus", "state": state})
+        assert r.status_code == 404
+        assert r.json()["error"] == "Only Ohio cities are supported"
+
+
+def test_results_town_without_state_resolves_in_ohio(web):
+    body = web.get("/api/results", params={"town": "Columbus"}).json()
+    assert body["center"]["state"] == "OH"
+
+
+def test_results_ohio_city_with_nothing_nearby(web):
+    r = web.get("/api/results", params={"town": "Cincinnati", "state": "OH", "radius_mi": 5})
     assert r.status_code == 200
-    assert r.json()["error"] == "Outside the monitored area (Ohio, USA)"
-    assert r.json()["assessments"] == []
+    assert r.json()["assessments"] == [] and r.json()["error"] is None
+
+
+def test_towns_only_ohio(web):
+    for q in ("col", "springfield", "portland", "columbus, ga"):
+        hits = web.get("/api/towns", params={"q": q}).json()
+        assert all(t["state"] == "OH" for t in hits), (q, hits)
+    assert web.get("/api/towns", params={"q": "columbus, ga"}).json() == []
+    assert any(t["city"] == "Columbus" for t in web.get("/api/towns", params={"q": "colum"}).json())
 
 
 def test_results_empty_but_inside_area_has_no_error(web):
@@ -139,7 +158,7 @@ def test_page_has_no_date_picker(web):
 def test_results_pending_before_first_check(web):
     m.poller.assessments = []
     m.poller.ever_succeeded = False
-    r = web.get("/api/results", params={"town": "Denver", "state": "CO"})
+    r = web.get("/api/results", params={"town": "Toledo", "state": "OH"})
     body = r.json()
     assert r.status_code == 200
     assert body["pending"] is True and body["error"] is None

@@ -42,6 +42,9 @@ store = ObservationStore(
 )
 client = INatClient()
 triage = TriageStore()
+# The location setting only accepts cities in the monitored state.
+ALLOWED_STATE = (cfg.default_state or "OH").strip().upper()
+ALLOWED_STATE_NAME = (cfg.area_name or ALLOWED_STATE).split(",")[0].strip()
 broadcaster = SSEBroadcaster()
 notifiers = [ConsoleNotifier(), broadcaster]
 if cfg.email.enabled:
@@ -87,7 +90,7 @@ async def api_towns(q: str = "", limit: int = 10) -> JSONResponse:
     for queries shorter than 2 characters.
     """
     limit = max(1, min(int(limit), 25))
-    return JSONResponse(search_towns(q, limit=limit))
+    return JSONResponse(search_towns(q, limit=limit, state=ALLOWED_STATE))
 
 
 def _clusters_near(taxon_id, current_start, center, radius_mi):
@@ -163,16 +166,21 @@ async def api_results(
         radius_mi = cfg.default_radius_mi
     radius_mi = max(1.0, min(float(radius_mi), 500.0))
 
-    center = None
-    if state:
-        center = find_town(town, state)
+    if state and state.upper() not in (ALLOWED_STATE, ALLOWED_STATE_NAME.upper()):
+        return JSONResponse(
+            {"error": f"Only {ALLOWED_STATE_NAME} cities are supported", "center": None,
+             "radius_mi": radius_mi, "assessments": [],
+             "counts": {"threat": 0, "new": 0, "alert": 0}},
+            status_code=404,
+        )
+
+    center = find_town(town, ALLOWED_STATE)
     if center is None:
-        query = f"{town}, {state}" if state else town
-        hits = search_towns(query, limit=1)
+        hits = search_towns(town, limit=1, state=ALLOWED_STATE)
         center = hits[0] if hits else None
     if center is None:
         return JSONResponse(
-            {"error": f"Unknown town: {town!r}", "center": None,
+            {"error": f"Unknown {ALLOWED_STATE_NAME} city: {town!r}", "center": None,
              "radius_mi": radius_mi, "assessments": [],
              "counts": {"threat": 0, "new": 0, "alert": 0}},
             status_code=404,
@@ -207,15 +215,6 @@ async def api_results(
     items.sort(key=lambda i: order.get(i["triage"], 1))
 
     error = None
-    if not items:
-        in_area = any(
-            r.latitude is not None and r.longitude is not None
-            and within_radius_miles(
-                center["lat"], center["lng"], r.latitude, r.longitude, radius_mi)
-            for r in store.all_records()
-        )
-        if not in_area:
-            error = f"Outside the monitored area ({cfg.area_name})"
 
     return JSONResponse(
         {
