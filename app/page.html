@@ -115,6 +115,7 @@
     const newEl = document.getElementById('new-species');
     const openClusters = new Set();     // taxon ids whose cluster dropdown is open
     const openDismissed = new Set();    // list ids whose dismissed group is open
+    let WINDOW_DAYS_TEXT = 'window';     // e.g. "28 days", from /api/results
     const triageByTaxon = {};           // taxon id -> "starred" | "dismissed" | ""
 
     const DEFAULT_TOWN = { lat: null, lng: null, label: 'Columbus, OH' };
@@ -177,6 +178,35 @@
       return det;
     }
 
+    function renderObservations(a) {
+      const obs = a.observations || [];
+      if (!obs.length) return null;
+      const det = document.createElement('details');
+      det.className = 'clusters observations';
+      let html = '<summary>All ' + obs.length + ' sightings near you (last ' +
+        WINDOW_DAYS_TEXT + ')</summary>' +
+        '<table><tr><th>Observed</th><th>Observation</th><th>Location</th>' +
+        '<th>Distance</th><th>ID</th></tr>';
+      obs.forEach((o) => {
+        const url = safeUrl(o.url);
+        html += '<tr><td>' + escapeHtml(o.observed_on || 'unknown') + '</td><td>' +
+          (url ? '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">#' +
+                 escapeHtml(o.observation_id) + '</a>'
+               : '#' + escapeHtml(o.observation_id)) +
+          '</td><td>' + escapeHtml(o.place_guess || '') + '</td><td>' +
+          escapeHtml(o.distance_mi) + ' mi</td><td>' +
+          (o.quality_grade === 'research' ? 'confirmed'
+            : '<span class="unconfirmed">unconfirmed</span>') + '</td></tr>';
+      });
+      det.innerHTML = html + '</table>';
+      const key = 'obs:' + a.taxon_id;
+      det.open = openClusters.has(key);
+      det.addEventListener('toggle', () => {
+        if (det.open) openClusters.add(key); else openClusters.delete(key);
+      });
+      return det;
+    }
+
     function renderRow(a) {
       const alert = a.priority === 'ALERT';
       const starred = a.triage === 'starred';
@@ -212,6 +242,8 @@
       });
       const det = renderClusters(a);
       if (det) div.appendChild(det);
+      const all = renderObservations(a);
+      if (all) div.appendChild(all);
       return div;
     }
 
@@ -272,6 +304,7 @@
         return;
       }
       const list = data.assessments || [];
+      if (data.window_days) WINDOW_DAYS_TEXT = data.window_days + ' days';
       list.forEach((a) => { triageByTaxon[a.taxon_id] = a.triage || ''; });
       fillList(threatsEl, list.filter((a) => a.track === 'threat'),
                'No known threats reported nearby.');

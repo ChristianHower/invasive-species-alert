@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from .clustering import cluster_records
 from .config import load_config
 from .discovery import record_date, window_bounds
-from .geo import find_town, search_towns, within_radius_miles
+from .geo import find_town, haversine_km, km_to_miles, search_towns, within_radius_miles
 from .inaturalist import INatClient
 from .models import SpeciesAssessment, Threat
 from .nearby import filter_near
@@ -132,6 +132,32 @@ def _clusters_near(taxon_id, current_start, center, radius_mi):
     return out
 
 
+def _observations_near(taxon_id, current_start, center, radius_mi):
+    """Every current-window sighting of one taxon inside the radius, newest first."""
+    out = []
+    for r in store.records_for_taxon(taxon_id):
+        if r.latitude is None or r.longitude is None:
+            continue
+        d = record_date(r)
+        if d is None or d < current_start:
+            continue
+        # Same test filter_near uses for nearby_count, so the counts agree.
+        if not within_radius_miles(
+                center["lat"], center["lng"], r.latitude, r.longitude, radius_mi):
+            continue
+        km = haversine_km(center["lat"], center["lng"], r.latitude, r.longitude)
+        out.append({
+            "observation_id": r.observation_id,
+            "url": f"https://www.inaturalist.org/observations/{r.observation_id}",
+            "observed_on": d.isoformat(),
+            "place_guess": r.place_guess,
+            "quality_grade": r.quality_grade,
+            "distance_mi": round(km_to_miles(km), 1),
+        })
+    out.sort(key=lambda o: (o["observed_on"], o["observation_id"]), reverse=True)
+    return out
+
+
 @app.post("/api/triage")
 async def api_triage(payload: dict = Body(...)) -> JSONResponse:
     """Star, dismiss, or clear (status "" / "none") a species by taxon id."""
@@ -210,6 +236,11 @@ async def api_results(
             _clusters_near(item["taxon_id"], current_start, center, radius_mi)
             if item.get("has_cluster") else []
         )
+        # Multiple nearby sightings in the window -> list them all.
+        item["observations"] = (
+            _observations_near(item["taxon_id"], current_start, center, radius_mi)
+            if item.get("nearby_count", 0) >= 2 else []
+        )
     # Starred first; dismissed sink to the bottom. Stable, so rank order holds.
     order = {"starred": 0, "": 1, "dismissed": 2}
     items.sort(key=lambda i: order.get(i["triage"], 1))
@@ -233,6 +264,7 @@ async def api_results(
             },
             "error": error,
             "pending": False,
+            "window_days": cfg.discovery.recent_window_days,
         }
     )
 

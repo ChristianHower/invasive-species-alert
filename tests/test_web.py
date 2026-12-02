@@ -78,6 +78,10 @@ def test_results_default_columbus(web):
     }
     assert body["assessments"][0]["triage"] == ""
     assert body["assessments"][0]["clusters"] == []
+    obs = body["assessments"][0]["observations"]
+    assert [o["observation_id"] for o in obs] == [1, 2]    # both nearby, newest first
+    assert all(o["distance_mi"] < 50 and o["observed_on"] for o in obs)
+    assert body["window_days"] == m.cfg.discovery.recent_window_days
     assert body["error"] is None
 
 
@@ -225,3 +229,19 @@ def test_results_include_cluster_observations(web):
     assert [o["observation_id"] for o in obs] == [5, 1, 2]   # newest first
     assert all(o["url"].startswith("https://www.inaturalist.org/observations/") for o in obs)
     assert all(o["observed_on"] for o in obs)
+
+
+def test_single_nearby_sighting_has_no_observation_dropdown(web):
+    m.poller.assessments = [_assessment(200, "Cleveland Bug", "new")]
+    body = web.get("/api/results", params={"town": "Cleveland", "state": "OH"}).json()
+    item = body["assessments"][0]
+    assert item["nearby_count"] == 1 and item["observations"] == []
+
+
+def test_observations_exclude_old_and_far_sightings(web):
+    m.store.add([
+        _record(20, 100, 39.96, -83.0, 60),      # outside the current window
+        _record(21, 100, 41.50, -81.69, 1),      # Cleveland, outside 50 mi
+    ])
+    obs = web.get("/api/results").json()["assessments"][0]["observations"]
+    assert [o["observation_id"] for o in obs] == [1, 2]
