@@ -1,4 +1,4 @@
-# Invasive Species Early Warning
+# Invasive Species Early Warning System
 
 A lightweight, **set-it-and-forget-it** early-warning service for invasive
 species. It polls the public [iNaturalist API](https://api.inaturalist.org/v1/docs/)

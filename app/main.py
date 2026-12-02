@@ -69,7 +69,7 @@ async def lifespan(app: FastAPI):
         await client.aclose()
 
 
-app = FastAPI(title="Invasive Species Early Warning", lifespan=lifespan)
+app = FastAPI(title="Invasive Species Early Warning System", lifespan=lifespan)
 
 
 @app.get("/", response_class=HTMLResponse)

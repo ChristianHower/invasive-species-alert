@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Invasive Species Early Warning</title>
+  <title>Invasive Species Early Warning System</title>
   <style>
     body { font-family: ui-monospace, Menlo, Consolas, monospace;
            margin: 1.5rem; line-height: 1.4; color: #222; }
@@ -72,7 +72,7 @@
   </style>
 </head>
 <body>
-  <h1>Invasive Species Early Warning</h1>
+  <h1>Invasive Species Early Warning System</h1>
   <div class="hint">Red rows are ALERTS (a species is spreading). Grey rows are
      species being watched. Star a species to pin it to the top, or dismiss it to
      tuck it away. The activity feed below shows individual sightings.</div>
@@ -90,9 +90,6 @@
       <div class="field">
         <label for="radius-input">Radius (mi)</label>
         <input id="radius-input" type="number" min="1" max="500" step="1" value="50">
-      </div>
-      <div class="field">
-        <button id="clear-filters" type="button">Clear filters</button>
       </div>
     </fieldset>
     <div class="filter-note" id="filter-note"></div>
@@ -114,7 +111,6 @@
     const townResults = document.getElementById('town-results');
     const radiusInput = document.getElementById('radius-input');
     const filterNote = document.getElementById('filter-note');
-    const clearBtn = document.getElementById('clear-filters');
     const threatsEl = document.getElementById('threats');
     const newEl = document.getElementById('new-species');
     const openClusters = new Set();     // taxon ids whose cluster dropdown is open
@@ -393,16 +389,6 @@
     radiusInput.addEventListener('input', () => {
       const v = parseFloat(radiusInput.value);
       filters.radiusMiles = (isNaN(v) || v <= 0) ? DEFAULT_RADIUS : v;
-      scheduleFetch();
-    });
-
-    clearBtn.addEventListener('click', () => {
-      filters.center = Object.assign({}, DEFAULT_TOWN);
-      filters.radiusMiles = DEFAULT_RADIUS;
-      townInput.value = DEFAULT_TOWN.label;
-      townInput.classList.remove('selected-town');
-      radiusInput.value = String(DEFAULT_RADIUS);
-      hideResults();
       scheduleFetch();
     });
 
