@@ -135,6 +135,12 @@ change them on the page or with query parameters:
 It is served from in-memory assessments and the store, with no extra iNaturalist
 calls. `GET /api/towns?q=col` powers the town autocomplete.
 
+**Ohio cities only.** The location setting accepts only cities in the monitored
+state (`default_state`, `OH`). The autocomplete suggests only Ohio towns, a bare
+city name such as `Springfield` resolves to the Ohio one, and any other `state`
+returns `404` with `"Only Ohio cities are supported"`. To monitor a different
+state, change `place_id`, `area_name` and `default_state` together.
+
 The page lists species in two groups: **Known threats** (the threat track) and
 **Potential threats** (the "new" track). The spread score is used internally to
 decide ALERT vs watch and to rank, but is not shown.
@@ -144,7 +150,14 @@ Each result carries:
 - `clusters` - for species with a current-window cluster near the chosen town,
   every cluster's member observations (link, observed date, location, ID
   status). The page shows these in a per-row dropdown.
+- `observations` - for species with 2+ current-window sightings inside the
+  radius, every one of them, newest first (link, observed date, location,
+  distance in miles, ID status). The page shows these in an "All N sightings
+  near you" dropdown.
 - `triage` - `"starred"`, `"dismissed"` or `""`.
+
+The response also includes `window_days` (the current window length, 28 by
+default).
 
 ### Star / dismiss
 
