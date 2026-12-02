@@ -85,8 +85,8 @@ a **first arrival**; otherwise it is **WATCH**.
 |--------------------------------|-----------------------------------------------------|---------|
 | `place_id`                     | iNaturalist place to monitor (31 = Ohio)            | 31      |
 | `poll_interval_seconds`        | Time between cycles                                 | 900     |
-| `discovery.recent_window_days` | "Current" window for counts and spread              | 14      |
-| `discovery.spread_lookback_days` | History kept for spread comparison                | 56      |
+| `discovery.recent_window_days` | "Current" window for counts and spread              | 28      |
+| `discovery.spread_lookback_days` | History kept for spread comparison                | 112     |
 | `discovery.novelty_max_records`| Max all-time records to count as "new"              | 25      |
 | `discovery.graduation_quiet_days` | Drop a new species after this long with no spread | 90      |
 | `discovery.baseline_refresh_hours` | How often all-time counts are refreshed         | 24      |
@@ -134,6 +134,30 @@ change them on the page or with query parameters:
 
 It is served from in-memory assessments and the store, with no extra iNaturalist
 calls. `GET /api/towns?q=col` powers the town autocomplete.
+
+The page lists species in two groups: **Known threats** (the threat track) and
+**Potential threats** (the "new" track). The spread score is used internally to
+decide ALERT vs watch and to rank, but is not shown.
+
+Each result carries:
+
+- `clusters` - for species with a current-window cluster near the chosen town,
+  every cluster's member observations (link, observed date, location, ID
+  status). The page shows these in a per-row dropdown.
+- `triage` - `"starred"`, `"dismissed"` or `""`.
+
+### Star / dismiss
+
+Star a species to pin it to the top of its list, or dismiss it to mark it as
+irrelevant. Dismissed species move into a collapsed "Dismissed" group (with a
+restore button) and their live alerts are left out of the activity feed. Choices
+are per species and persist in `triage.json` (gitignored), separate from the
+observation store, so a cold re-seed never wipes them. Dismissing only affects
+the page; email alerts, if enabled, are unchanged.
+
+```
+POST /api/triage  {"taxon_id": 324726, "status": "starred" | "dismissed" | "none"}
+```
 
 ## Threat list
 

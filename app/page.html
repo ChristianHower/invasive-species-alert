@@ -47,12 +47,35 @@
     @keyframes flash { from { background: #ffd6d6; } to { background: #fff3f3; } }
     .results-empty { color: #888; font-style: italic; padding: 0.25rem 0.4rem; }
     .results-error { color: #b00; font-weight: 700; }
+
+    /* ---- triage + cluster dropdown ---- */
+    .row { position: relative; }
+    .row .actions { float: right; font-weight: 400; }
+    .row .actions button { font-size: 0.8rem; padding: 0 0.4rem; margin-left: 0.2rem;
+                           background: #fff; border: 1px solid #ccc; border-radius: 3px;
+                           color: #555; }
+    .row .actions button:hover { background: #f0f0f0; }
+    .row.starred { box-shadow: inset 4px 0 0 #d4a106; }
+    .row.starred .star-btn { color: #b88a00; border-color: #d4a106; }
+    .star-mark { color: #d4a106; }
+    .row.dismissed-row { opacity: 0.6; }
+    details.clusters { margin: 0.2rem 0 0.2rem 5.5rem; font-weight: 400;
+                       font-size: 0.85rem; color: #444; }
+    details.clusters summary { cursor: pointer; color: #1a5bb8; }
+    details.clusters table { border-collapse: collapse; margin: 0.25rem 0 0.4rem; }
+    details.clusters td, details.clusters th { padding: 0.1rem 0.6rem 0.1rem 0;
+                                               text-align: left; }
+    details.clusters th { color: #888; font-weight: 400; }
+    .cluster-head { margin-top: 0.3rem; color: #8a1010; }
+    details.dismissed-group { margin-top: 0.3rem; color: #888; }
+    details.dismissed-group summary { cursor: pointer; font-size: 0.85rem; }
   </style>
 </head>
 <body>
   <h1>Invasive Species Early Warning</h1>
   <div class="hint">Red rows are ALERTS (a species is spreading). Grey rows are
-     species being watched. The activity feed below shows individual sightings.</div>
+     species being watched. Star a species to pin it to the top, or dismiss it to
+     tuck it away. The activity feed below shows individual sightings.</div>
   <div id="status">connecting…</div>
 
   <div id="settings">
@@ -78,7 +101,7 @@
   <h2>Known threats</h2>
   <div id="threats"></div>
 
-  <h2>New species</h2>
+  <h2>Potential threats</h2>
   <div id="new-species"></div>
 
   <h2>Live activity feed</h2>
@@ -94,6 +117,9 @@
     const clearBtn = document.getElementById('clear-filters');
     const threatsEl = document.getElementById('threats');
     const newEl = document.getElementById('new-species');
+    const openClusters = new Set();     // taxon ids whose cluster dropdown is open
+    const openDismissed = new Set();    // list ids whose dismissed group is open
+    const triageByTaxon = {};           // taxon id -> "starred" | "dismissed" | ""
 
     const DEFAULT_TOWN = { lat: null, lng: null, label: 'Columbus, OH' };
     const DEFAULT_RADIUS = 50;
@@ -118,18 +144,66 @@
       return '<span' + cls + '>' + escapeHtml(text) + '</span>';
     }
 
+    function renderClusters(a) {
+      const clusters = a.clusters || [];
+      if (!clusters.length) return null;
+      const det = document.createElement('details');
+      det.className = 'clusters';
+      const total = clusters.reduce((n, c) => n + c.count, 0);
+      let html = '<summary>' + clusters.length + ' cluster' +
+        (clusters.length === 1 ? '' : 's') + ' (' + total + ' observations)</summary>';
+      clusters.forEach((c, i) => {
+        html += '<div class="cluster-head">Cluster ' + (i + 1) + ': ' + c.count +
+          ' sightings within ' + c.radius_km + ' km' +
+          (c.place_guess ? ' near ' + escapeHtml(c.place_guess) : '') +
+          ' (' + escapeHtml(c.first_observed || '?') + ' to ' +
+          escapeHtml(c.last_observed || '?') + ')</div>' +
+          '<table><tr><th>Observed</th><th>Observation</th><th>Location</th><th>ID</th></tr>';
+        (c.observations || []).forEach((o) => {
+          const url = safeUrl(o.url);
+          html += '<tr><td>' + escapeHtml(o.observed_on || 'unknown') + '</td><td>' +
+            (url ? '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">#' +
+                   escapeHtml(o.observation_id) + '</a>'
+                 : '#' + escapeHtml(o.observation_id)) +
+            '</td><td>' + escapeHtml(o.place_guess || '') + '</td><td>' +
+            (o.quality_grade === 'research' ? 'confirmed'
+              : '<span class="unconfirmed">unconfirmed</span>') + '</td></tr>';
+        });
+        html += '</table>';
+      });
+      det.innerHTML = html;
+      // Keep a dropdown open across the periodic refetches.
+      const key = String(a.taxon_id);
+      det.open = openClusters.has(key);
+      det.addEventListener('toggle', () => {
+        if (det.open) openClusters.add(key); else openClusters.delete(key);
+      });
+      return det;
+    }
+
     function renderRow(a) {
       const alert = a.priority === 'ALERT';
+      const starred = a.triage === 'starred';
+      const dismissed = a.triage === 'dismissed';
       const name = a.common_name || a.scientific_name;
       const link = safeUrl(a.latest_observation_url);
       const div = document.createElement('div');
-      div.className = 'row ' + (alert ? 'cluster' : 'watch');
+      div.className = 'row ' + (alert ? 'cluster' : 'watch') +
+        (starred ? ' starred' : '') + (dismissed ? ' dismissed-row' : '');
       div.dataset.taxon = a.taxon_id;
+      const actions = dismissed
+        ? '<button type="button" data-act="none">restore</button>'
+        : '<button type="button" class="star-btn" data-act="' +
+            (starred ? 'none' : 'starred') + '">' +
+            (starred ? '\u2605 starred' : '\u2606 star') + '</button>' +
+          '<button type="button" data-act="dismissed" ' +
+            'title="Mark as irrelevant">\u2715 dismiss</button>';
       div.innerHTML =
+        '<span class="actions">' + actions + '</span>' +
         '<span class="tag">' + (alert ? '[ALERT]' : '[watch]') + '</span> ' +
+        (starred ? '<span class="star-mark">\u2605</span> ' : '') +
         escapeHtml(name) + ' &mdash; ' + renderReason(a.reason) +
-        '<div class="detail">score ' + Number(a.spread_score).toFixed(1) +
-        ' &middot; ' + a.recent_count + ' recent (' +
+        '<div class="detail">' + a.recent_count + ' recent (' +
         (a.nearby_count == null ? 0 : a.nearby_count) + ' near you) / ' +
         a.all_time_count + ' all-time &middot; ' +
         a.confirmed_count + ' confirmed / ' + a.unconfirmed_count +
@@ -137,19 +211,54 @@
         (link ? ' &middot; <a href="' + escapeHtml(link) +
                 '" target="_blank" rel="noopener">latest observation</a>' : '') +
         '</div>';
+      div.querySelectorAll('.actions button').forEach((b) => {
+        b.addEventListener('click', () => setTriage(a.taxon_id, b.dataset.act));
+      });
+      const det = renderClusters(a);
+      if (det) div.appendChild(det);
       return div;
+    }
+
+    async function setTriage(taxonId, status) {
+      try {
+        const resp = await fetch('/api/triage', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ taxon_id: taxonId, status: status }),
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        triageByTaxon[taxonId] = status === 'none' ? '' : status;
+      } catch (err) {
+        alert('Could not save: ' + err.message);
+      }
+      fetchResults();
     }
 
     function fillList(el, items, emptyText) {
       el.textContent = '';
-      if (!items.length) {
+      const active = items.filter((a) => a.triage !== 'dismissed');
+      const dismissed = items.filter((a) => a.triage === 'dismissed');
+      if (!active.length) {
         const d = document.createElement('div');
         d.className = 'results-empty';
         d.textContent = emptyText;
         el.appendChild(d);
-        return;
       }
-      items.forEach((a) => el.appendChild(renderRow(a)));
+      active.forEach((a) => el.appendChild(renderRow(a)));
+      if (dismissed.length) {
+        const group = document.createElement('details');
+        group.className = 'dismissed-group';
+        const key = el.id;
+        group.open = openDismissed.has(key);
+        group.addEventListener('toggle', () => {
+          if (group.open) openDismissed.add(key); else openDismissed.delete(key);
+        });
+        const sum = document.createElement('summary');
+        sum.textContent = 'Dismissed (' + dismissed.length + ')';
+        group.appendChild(sum);
+        dismissed.forEach((a) => group.appendChild(renderRow(a)));
+        el.appendChild(group);
+      }
     }
 
     function renderResults(data, ok) {
@@ -167,16 +276,19 @@
         return;
       }
       const list = data.assessments || [];
+      list.forEach((a) => { triageByTaxon[a.taxon_id] = a.triage || ''; });
       fillList(threatsEl, list.filter((a) => a.track === 'threat'),
                'No known threats reported nearby.');
       fillList(newEl, list.filter((a) => a.track !== 'threat'),
-               'No new species reported nearby.');
+               'No potential threats reported nearby.');
       const c = data.counts || { threat: 0, new: 0, alert: 0 };
       const where = data.center
         ? data.center.city + ', ' + data.center.state : 'the default area';
       filterNote.textContent = c.threat + ' known threat' +
-        (c.threat === 1 ? '' : 's') + ', ' + c.new + ' new species, ' +
-        c.alert + ' alerting within ' + data.radius_mi + ' mi of ' + where + '.';
+        (c.threat === 1 ? '' : 's') + ', ' + c.new + ' potential threat' +
+        (c.new === 1 ? '' : 's') + ', ' +
+        c.alert + ' alerting within ' + data.radius_mi + ' mi of ' + where +
+        (c.dismissed ? ' (' + c.dismissed + ' dismissed)' : '') + '.';
     }
 
     async function fetchResults() {
@@ -340,6 +452,7 @@
 
     es.addEventListener('alert', (e) => {
       const a = JSON.parse(e.data);
+      if (triageByTaxon[a.taxon_id] === 'dismissed') { scheduleFetch(); return; }
       // Always show a visible row, even if the taxon is not in the lists.
       const div = document.createElement('div');
       div.className = 'row cluster';

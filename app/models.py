@@ -65,6 +65,9 @@ class ClusterAlert:
     observation_ids: List[int] = field(default_factory=list)
     observation_urls: List[str] = field(default_factory=list)
     detected_at: str = ""            # when we raised this alert (ISO)
+    # Per-member detail for the page's dropdown, newest first:
+    # [{observation_id, url, observed_on, place_guess, quality_grade}]
+    observations: List[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)

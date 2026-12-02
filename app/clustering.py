@@ -164,6 +164,20 @@ def _build_alert(
             for m in members
         ],
         detected_at=now_iso,
+        observations=[
+            {
+                "observation_id": m.observation_id,
+                "url": f"https://www.inaturalist.org/observations/{m.observation_id}",
+                "observed_on": m.observed_on or (m.created_at or "")[:10],
+                "place_guess": m.place_guess,
+                "quality_grade": m.quality_grade,
+            }
+            for m in sorted(
+                members,
+                key=lambda m: (m.observed_on or (m.created_at or "")[:10], m.observation_id),
+                reverse=True,
+            )
+        ],
     )
 
 

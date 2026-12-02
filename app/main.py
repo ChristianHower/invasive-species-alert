@@ -18,11 +18,12 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, Request
+from fastapi import Body, FastAPI, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 
+from .clustering import cluster_records
 from .config import load_config
-from .discovery import window_bounds
+from .discovery import record_date, window_bounds
 from .geo import find_town, search_towns, within_radius_miles
 from .inaturalist import INatClient
 from .models import SpeciesAssessment, Threat
@@ -31,6 +32,7 @@ from .notifiers import ConsoleNotifier, EmailNotifier, SSEBroadcaster
 from .poller import Poller
 from .state import ObservationStore
 from .threats import load_threat_list
+from .triage import STATUSES, TriageStore
 
 # --- shared singletons -------------------------------------------------------
 cfg = load_config()
@@ -39,6 +41,7 @@ store = ObservationStore(
     retention_days=cfg.discovery.spread_lookback_days, place_id=cfg.place_id
 )
 client = INatClient()
+triage = TriageStore()
 broadcaster = SSEBroadcaster()
 notifiers = [ConsoleNotifier(), broadcaster]
 if cfg.email.enabled:
@@ -85,6 +88,62 @@ async def api_towns(q: str = "", limit: int = 10) -> JSONResponse:
     """
     limit = max(1, min(int(limit), 25))
     return JSONResponse(search_towns(q, limit=limit))
+
+
+def _clusters_near(taxon_id, current_start, center, radius_mi):
+    """Current-window clusters for one taxon with a member inside the radius."""
+    recs = []
+    for r in store.records_for_taxon(taxon_id):
+        d = record_date(r)
+        if d is not None and d >= current_start:
+            recs.append(r)
+    found = cluster_records(
+        recs,
+        radius_km=cfg.alert_rules.cluster_radius_km,
+        min_occurrences=cfg.alert_rules.min_occurrences,
+        window_days=cfg.discovery.recent_window_days,
+        taxon_name_fn=lambda _t: "",
+    )
+    out = []
+    for c in found:
+        members = {o["observation_id"] for o in c.observations}
+        near = any(
+            r.observation_id in members
+            and within_radius_miles(
+                center["lat"], center["lng"], r.latitude, r.longitude, radius_mi)
+            for r in recs
+            if r.latitude is not None and r.longitude is not None
+        )
+        if near:
+            out.append({
+                "count": c.count,
+                "radius_km": c.radius_km,
+                "place_guess": c.place_guess,
+                "first_observed": c.first_observed,
+                "last_observed": c.last_observed,
+                "center_lat": c.center_lat,
+                "center_lng": c.center_lng,
+                "observations": c.observations,
+            })
+    out.sort(key=lambda c: c["last_observed"], reverse=True)
+    return out
+
+
+@app.post("/api/triage")
+async def api_triage(payload: dict = Body(...)) -> JSONResponse:
+    """Star, dismiss, or clear (status "" / "none") a species by taxon id."""
+    try:
+        taxon_id = int(payload.get("taxon_id"))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "taxon_id must be an integer"}, status_code=400)
+    try:
+        status = triage.set(taxon_id, str(payload.get("status") or ""))
+    except ValueError as exc:
+        return JSONResponse(
+            {"error": str(exc), "allowed": list(STATUSES) + ["none"]},
+            status_code=400,
+        )
+    return JSONResponse({"taxon_id": taxon_id, "status": status})
 
 
 @app.get("/api/results")
@@ -137,6 +196,16 @@ async def api_results(
         poller.assessments, store.records_for_taxon,
         center["lat"], center["lng"], radius_mi, current_start,
     )
+    for item in items:
+        item["triage"] = triage.get(item["taxon_id"])
+        item["clusters"] = (
+            _clusters_near(item["taxon_id"], current_start, center, radius_mi)
+            if item.get("has_cluster") else []
+        )
+    # Starred first; dismissed sink to the bottom. Stable, so rank order holds.
+    order = {"starred": 0, "": 1, "dismissed": 2}
+    items.sort(key=lambda i: order.get(i["triage"], 1))
+
     error = None
     if not items:
         in_area = any(
@@ -154,9 +223,14 @@ async def api_results(
             "radius_mi": radius_mi,
             "assessments": items,
             "counts": {
-                "threat": sum(1 for i in items if i["track"] == "threat"),
-                "new": sum(1 for i in items if i["track"] == "new"),
-                "alert": sum(1 for i in items if i["priority"] == "ALERT"),
+                "threat": sum(1 for i in items
+                              if i["track"] == "threat" and i["triage"] != "dismissed"),
+                "new": sum(1 for i in items
+                           if i["track"] == "new" and i["triage"] != "dismissed"),
+                "alert": sum(1 for i in items
+                             if i["priority"] == "ALERT" and i["triage"] != "dismissed"),
+                "starred": sum(1 for i in items if i["triage"] == "starred"),
+                "dismissed": sum(1 for i in items if i["triage"] == "dismissed"),
             },
             "error": error,
             "pending": False,

@@ -25,8 +25,8 @@ threat_list_path: "threat_list.yaml"
 # Discovery — finds introduced species we were not told to look for.
 # ---------------------------------------------------------------------------
 discovery:
-  recent_window_days: 14          # "current" window for counts & spread
-  spread_lookback_days: 56        # history kept for spread comparison
+  recent_window_days: 28          # "current" window for counts & spread
+  spread_lookback_days: 112       # history kept for spread comparison (>= 2x recent window)
   novelty_max_records: 25         # <= this many all-time records => "new" track
   graduation_quiet_days: 90       # drop a "new" species after this long with no spread
   baseline_refresh_hours: 24      # how often all-time counts are refreshed

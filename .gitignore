@@ -8,3 +8,5 @@ observation_store.json
 observation_store.json.tmp
 .DS_Store
 .pytest_cache/
+triage.json
+triage.json.tmp

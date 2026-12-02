@@ -129,8 +129,7 @@ class EmailNotifier:
         lines = [
             f"{name} ({a.scientific_name}): {a.reason}",
             "",
-            f"Track: {a.track}",
-            f"Spread score: {a.spread_score:.2f}",
+            "Category: " + ("Known threat" if a.track == "threat" else "Potential threat"),
             f"Recent observations: {a.recent_count}",
             f"All-time observations: {a.all_time_count}",
             f"Confirmed (research grade): {a.confirmed_count}; "

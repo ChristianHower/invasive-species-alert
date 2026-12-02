@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import app.main as m
 from app.models import SpeciesAssessment
 from app.state import ObservationRecord, ObservationStore
+from app.triage import TriageStore
 
 
 def _assessment(tid: int, name: str, track: str = "threat") -> SpeciesAssessment:
@@ -50,6 +51,7 @@ def web(tmp_path, monkeypatch):
         _record(3, 200, 41.50, -81.69, 2),     # Cleveland
     ])
     monkeypatch.setattr(m, "store", store)
+    monkeypatch.setattr(m, "triage", TriageStore(path=str(tmp_path / "triage.json")))
     monkeypatch.setattr(m.poller, "store", store)
     monkeypatch.setattr(m.poller, "start", lambda: None)
     monkeypatch.setattr(m.poller, "stop", _noop)
@@ -71,7 +73,11 @@ def test_results_default_columbus(web):
     ids = [a["taxon_id"] for a in body["assessments"]]
     assert ids == [100]
     assert body["assessments"][0]["nearby_count"] == 2
-    assert body["counts"] == {"threat": 1, "new": 0, "alert": 0}
+    assert body["counts"] == {
+        "threat": 1, "new": 0, "alert": 0, "starred": 0, "dismissed": 0,
+    }
+    assert body["assessments"][0]["triage"] == ""
+    assert body["assessments"][0]["clusters"] == []
     assert body["error"] is None
 
 
@@ -142,3 +148,61 @@ def test_results_pending_before_first_check(web):
 
 def test_results_not_pending_after_check(web):
     assert web.get("/api/results").json()["pending"] is False
+
+
+def test_page_labels_potential_threats_and_hides_score(web):
+    body = web.get("/").text
+    assert "Potential threats" in body
+    assert "New species" not in body
+    assert "spread_score" not in body and "'score '" not in body
+
+
+def test_triage_star_and_dismiss(web):
+    r = web.post("/api/triage", json={"taxon_id": 100, "status": "starred"})
+    assert r.json() == {"taxon_id": 100, "status": "starred"}
+    body = web.get("/api/results").json()
+    assert body["assessments"][0]["triage"] == "starred"
+    assert body["counts"]["starred"] == 1
+
+    web.post("/api/triage", json={"taxon_id": 100, "status": "dismissed"})
+    body = web.get("/api/results").json()
+    assert body["assessments"][0]["triage"] == "dismissed"
+    assert body["counts"]["threat"] == 0 and body["counts"]["dismissed"] == 1
+
+    web.post("/api/triage", json={"taxon_id": 100, "status": "none"})
+    assert web.get("/api/results").json()["assessments"][0]["triage"] == ""
+
+
+def test_triage_rejects_bad_input(web):
+    assert web.post("/api/triage", json={"taxon_id": "x", "status": "starred"}).status_code == 400
+    assert web.post("/api/triage", json={"taxon_id": 1, "status": "loved"}).status_code == 400
+
+
+def test_triage_sort_starred_first_dismissed_last(web):
+    m.store.add([
+        _record(10, 300, 39.95, -83.02, 1),
+        _record(11, 400, 39.94, -83.03, 1),
+    ])
+    m.poller.assessments = [
+        _assessment(100, "A"), _assessment(300, "B"), _assessment(400, "C"),
+    ]
+    web.post("/api/triage", json={"taxon_id": 100, "status": "dismissed"})
+    web.post("/api/triage", json={"taxon_id": 400, "status": "starred"})
+    ids = [a["taxon_id"] for a in web.get("/api/results").json()["assessments"]]
+    assert ids == [400, 300, 100]
+
+
+def test_results_include_cluster_observations(web):
+    m.store.add([_record(5, 100, 39.965, -83.005, 1)])   # 3 Columbus sightings
+    a = _assessment(100, "Columbus Bug")
+    a.has_cluster = True
+    a.priority = "ALERT"
+    m.poller.assessments = [a]
+    item = web.get("/api/results").json()["assessments"][0]
+    assert len(item["clusters"]) == 1
+    c = item["clusters"][0]
+    assert c["count"] == 3
+    obs = c["observations"]
+    assert [o["observation_id"] for o in obs] == [5, 1, 2]   # newest first
+    assert all(o["url"].startswith("https://www.inaturalist.org/observations/") for o in obs)
+    assert all(o["observed_on"] for o in obs)
